@@ -1,6 +1,7 @@
 from typing import Optional
 import evdev
 import threading
+import dataclasses
 from dataclasses import dataclass
 import time
 import termios
@@ -32,6 +33,21 @@ class JoystickConfig:
     # x_axis: evdev.ecodes = evdev.ecodes.ABS_Y
     # y_axis: evdev.ecodes = evdev.ecodes.ABS_X
     # yaw_axis: evdev.ecodes = evdev.ecodes.ABS_RX
+
+
+def pick_yaw_axis(axes, configured: int) -> int:
+    """The axis to turn with on this device.
+
+    ``ABS_Z`` is the right stick's x on DirectInput pads (Logitech in D mode),
+    but the *left trigger* on XInput pads (Xbox, Logitech in X mode, which
+    have the right stick on ``ABS_RX``). A trigger rests at the bottom of its
+    range, which ``_scale`` maps to full negative, so turning on ``ABS_Z`` with
+    an Xbox pad commanded a full-speed turn after any LT press (LT+Back,
+    LT+Start). So: if the device has ``ABS_RX``, turn with it.
+    """
+    if configured == evdev.ecodes.ABS_Z and evdev.ecodes.ABS_RX in axes:
+        return evdev.ecodes.ABS_RX
+    return configured
 
 
 class RemoteControlService:
@@ -254,6 +270,11 @@ class RemoteControlService:
                     # Look for typical gamepad axes
                     axes = [code for (code, info) in abs_info]
                     if all(code in axes for code in [self.config.x_axis, self.config.y_axis, self.config.yaw_axis]):
+                        yaw_axis = pick_yaw_axis(axes, self.config.yaw_axis)
+                        if yaw_axis != self.config.yaw_axis:
+                            print(f"{device.name}: turning with the right stick (ABS_RX); "
+                                  f"ABS_Z is a trigger on this pad")
+                            self.config = dataclasses.replace(self.config, yaw_axis=yaw_axis)
                         absinfo = {}
                         for code, info in abs_info:
                             absinfo[code] = info
