@@ -34,7 +34,7 @@ from .base_controller import BaseController, BoosterRobot
 from ..utils.synced_array import SyncedArray
 from ..utils.metrics import SyncedMetrics
 from ..utils.isaaclab import math as lab_math
-from ..utils.remote_control_service import RemoteControlService
+from ..utils.remote_control_service import JoystickConfig, RemoteControlService
 
 
 logger = logging.getLogger("booster_deploy")
@@ -58,7 +58,11 @@ class BoosterRobotPortal:
 
         if not rclpy.ok():
             rclpy.init()
-        self.remoteControlService = RemoteControlService()
+        b = cfg.booster
+        self.remoteControlService = RemoteControlService(JoystickConfig(
+            max_vx=b.remote_max_vx, max_vy=b.remote_max_vy, max_vyaw=b.remote_max_vyaw))
+        print(f"Remote at full stick: vx {b.remote_max_vx:g} m/s, vy {b.remote_max_vy:g} m/s, "
+              f"vyaw {b.remote_max_vyaw:g} rad/s")
         # Use multiprocessing.Event for inter-process communication
         self.exit_event = mp.Event()
         self.velocity_commands_enabled_event = mp.Event()

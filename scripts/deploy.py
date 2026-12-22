@@ -21,6 +21,14 @@ parser.add_argument(
     default=None,
     help="Robot mode to enter after controller exit (default: task config, walking)",
 )
+parser.add_argument(
+    "--max-speed", type=float, default=None, metavar="M_PER_S",
+    help="speed at full stick, forward and sideways (default 1.0); the keyboard steps 0.1 up to it",
+)
+parser.add_argument(
+    "--max-yaw", type=float, default=None, metavar="RAD_PER_S",
+    help="turn rate at full stick (default 1.0)",
+)
 args = parser.parse_args()
 
 
@@ -56,6 +64,14 @@ def main():
     task_cfg.policy.device = args.device
     if args.exit_mode is not None:
         task_cfg.booster.exit_mode = args.exit_mode
+    for name, value in (("--max-speed", args.max_speed), ("--max-yaw", args.max_yaw)):
+        if value is not None and not 0.0 < value <= 2.0:
+            parser.error(f"{name} must be in (0, 2], got {value}")
+    if args.max_speed is not None:
+        task_cfg.booster.remote_max_vx = args.max_speed
+        task_cfg.booster.remote_max_vy = args.max_speed
+    if args.max_yaw is not None:
+        task_cfg.booster.remote_max_vyaw = args.max_yaw
 
     # decide how to run based on flags
     if args.mujoco:

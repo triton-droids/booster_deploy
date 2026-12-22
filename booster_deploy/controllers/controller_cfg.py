@@ -34,6 +34,11 @@ class BoosterRobotControllerCfg:
     metrics_max_events: int = 2000
     # Mode to enter after Custom control exits. Supported values: "walking", "damping".
     exit_mode: str = "walking"
+    # Remote and keyboard speed at full stick (m/s for vx and vy, rad/s for vyaw). The task's
+    # own velocity limits still apply on top. Lower them for first runs on a robot.
+    remote_max_vx: float = 1.0
+    remote_max_vy: float = 1.0
+    remote_max_vyaw: float = 1.0
 
 
 @configclass
