@@ -1,0 +1,9 @@
+K1_walk.onnx: B-Human's K1 walk (RoboCup 2026), copied unmodified from
+https://github.com/bhuman/BHumanCodeRelease commit
+8ab2b6e5148edf13768c738d90f9d1da2049e897, Config/NeuralNets/Walk/K1_walk.onnx.
+License: B-Human's (License.md in this folder). Redistribution requires the
+acknowledgment "This product includes software developed by B-Human
+(http://www.b-human.de)". Declare it in the Team Description Paper if used to
+play. The policy's inputs follow their WalkingEngine.cpp; see
+tasks/bhuman/bhuman_walk.py and, in triton-droids/robocup-simulations,
+booster/bhuman_k1.py (the MuJoCo reference this port is tested against).

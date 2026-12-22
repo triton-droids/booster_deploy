@@ -70,3 +70,5 @@ htmlcov/
 # OS metadata
 .DS_Store
 Thumbs.db
+# B-Human K1 walk (their license, see UPSTREAM.txt there) is versioned.
+!tasks/bhuman/robots/k1/models/*

@@ -1,0 +1,73 @@
+"""k1_bhuman_walk: B-Human's K1 walk with their gains and stand pose.
+
+With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
+up first; A (or r) hands over to this policy while standing.
+"""
+
+import math
+
+from booster_deploy.controllers.controller_cfg import ControllerCfg, VelocityCommandCfg
+from booster_deploy.robots.k1 import K1_CFG
+from booster_deploy.utils.isaaclab.configclass import configclass
+from booster_deploy.utils.registry import register_task
+
+from ...bhuman_walk import BHumanWalkPolicyCfg
+
+_ARM_ROLL, _ELBOW_YAW = math.radians(78.0), math.radians(30.0)
+
+
+@configclass
+class K1BHumanWalkControllerCfg(ControllerCfg):
+    robot = K1_CFG.replace(  # type: ignore
+        # Their stand: legs at the network's offsets, arms at calcArmJoints'
+        # pose with the feet under the trunk, head straight.
+        default_joint_pos=[
+            0.0, 0.0,
+            0.0, -_ARM_ROLL, 0.0, -_ELBOW_YAW,
+            0.0, _ARM_ROLL, 0.0, _ELBOW_YAW,
+            -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,
+            -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,
+        ],
+        # motorParameters.cfg, "regular", stiffness 100 %.
+        joint_stiffness=[
+            10.0, 10.0,
+            40.0, 40.0, 40.0, 40.0,
+            40.0, 40.0, 40.0, 40.0,
+            80.0, 80.0, 80.0, 80.0, 50.0, 25.0,
+            80.0, 80.0, 80.0, 80.0, 50.0, 25.0,
+        ],
+        joint_damping=[
+            1.2, 1.2,
+            1.0, 1.0, 1.0, 1.0,
+            1.0, 1.0, 1.0, 1.0,
+            4.0, 4.0, 4.0, 4.0, 2.0, 2.0,
+            4.0, 4.0, 4.0, 4.0, 2.0, 2.0,
+        ],
+        # Only MuJoCo clips to these (the K1_22dof.xml forceranges); on the
+        # robot the motors' own limits apply, as in B-Human's position mode.
+        effort_limit=[
+            6.0, 6.0,
+            14.0, 14.0, 14.0, 14.0,
+            14.0, 14.0, 14.0, 14.0,
+            68.0, 43.0, 38.3, 112.0, 38.3, 38.3,
+            68.0, 43.0, 38.3, 112.0, 38.3, 38.3,
+        ],
+    )
+    # walkingEngine.cfg (K1): 1.0 m/s forward, 0.5 back and sideways, 120 deg/s.
+    vel_command: VelocityCommandCfg = VelocityCommandCfg(
+        vx_forward_max=1.0,
+        vx_backward_max=0.5,
+        vy_max=0.5,
+        vyaw_max=math.radians(120.0),
+    )
+    policy: BHumanWalkPolicyCfg = BHumanWalkPolicyCfg()
+
+
+@configclass
+class K1BHumanWalkTaskCfg(K1BHumanWalkControllerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk.onnx"
+
+
+register_task("k1_bhuman_walk", K1BHumanWalkTaskCfg())
