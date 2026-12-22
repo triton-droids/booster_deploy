@@ -124,11 +124,11 @@ class CpuOnnxRunner:
                 {self.input_name: self._input_array},
             )[0]
             output_array = np.asarray(output, dtype=np.float32)
-        if self._output_array is None and (
-            self._output_cpu_tensor is None
-            or tuple(self._output_cpu_tensor.shape) != tuple(output_array.shape)
-        ):
-            # Dynamic output dimensions cannot use a pre-bound output buffer.
+        if self._output_array is None:
+            # Dynamic output dimensions cannot use a pre-bound output buffer:
+            # session.run() returns a new array every call, so wrap this
+            # call's.  (Wrapping only when the shape changed returned the
+            # first call's output for ever.)
             self._output_cpu_tensor = torch.from_numpy(output_array)
         if self.device.type == "cpu":
             return self._output_cpu_tensor
