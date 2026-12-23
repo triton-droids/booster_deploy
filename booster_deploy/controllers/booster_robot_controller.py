@@ -72,6 +72,9 @@ class BoosterRobotPortal:
         self.exit_event = mp.Event()
         self.velocity_commands_enabled_event = mp.Event()
         self.task_start_event = mp.Event()
+        # A kick request (keyboard 'k', remote Y) from this process's remote
+        # service, for task policies with a kick (k1_bhuman_kick).
+        self.kick_request_event = mp.Event()
         self.low_state_received_event = threading.Event()
         # Set by either process: leave Custom into damping, not exit_mode.
         self.safety_abort_event = mp.Event()
@@ -681,6 +684,12 @@ class BoosterRobotPortal:
                     self.logger.info("Task policy enabled after A trigger")
                     if self.cfg.vel_command is not None:
                         print(f"{self.remoteControlService.get_operation_hint()}")
+                # The remote service lives in this process; the task policy in
+                # the inference process. Forward kicks only once the task runs.
+                if self.remoteControlService.kick_requested() and (
+                    prepare_mode != "walking" or self.task_start_event.is_set()
+                ):
+                    self.kick_request_event.set()
                 # check whether the inference process is alive
                 if self.inference_process is not None:
                     inference_process_alive = self.inference_process.is_alive()
@@ -738,6 +747,14 @@ class BoosterRobotController(BaseController):
             cfg.robot.prepare_mode.strip().lower() == "walking"
             and cfg.vel_command is not None
         )
+
+    def kick_requested(self) -> bool:
+        """A kick was asked for since the last call (forwarded by the portal)."""
+        event = self.portal.kick_request_event
+        if event.is_set():
+            event.clear()
+            return True
+        return False
 
     def update_vel_command(self):
         if not self._velocity_commands_enabled:

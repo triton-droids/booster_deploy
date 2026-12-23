@@ -19,8 +19,12 @@ WalkingEngine.cpp (bhuman/BHumanCodeRelease 8ab2b6e) feeds it:
   ankle pitch stiffness swings between 60 % and 80 % with a 0.5 s period.
 
 Not ported: their arm swing (it needs the feet's forward kinematics; the
-arms hold their stand pose, which changes the walk by < 0.02 m/s in MuJoCo)
-and the kick (it needs a ball position from perception).
+arms hold their stand pose, which changes the walk by < 0.02 m/s in MuJoCo).
+
+The kick network runs on the same engine: a subclass returns a ball from
+_ball() (robot frame, m) and inference() then feeds their walk-to-ball
+command and, within their switch distance, the kick network's 59 inputs
+(bhuman_kick.py). With no ball (_ball() returns None) this is the walk alone.
 
 triton-droids/robocup-simulations booster/bhuman_k1.py is the MuJoCo
 reference; its tests check this port against it step by step.
@@ -84,6 +88,9 @@ class BHumanWalkPolicy(Policy):
         self.walking = False
         self.slow_walk_start = -self.cfg.low_speed_stand_s  # from rest a zero command stands at once
         self.time = 0.0
+        self.kicking = False  # the last call ran the kick network
+        self.last_ball_dist = 0.0
+        self.old_ball = torch.zeros(2)
         self.robot.joint_stiffness.copy_(self.base_kp)
         self.robot.joint_damping.copy_(self.base_kd)
 
@@ -108,6 +115,16 @@ class BHumanWalkPolicy(Policy):
             return 0.0, 0.0, 0.0
         return float(c.lin_vel_x), float(c.lin_vel_y), float(c.ang_vel_yaw)
 
+    def _ball(self) -> torch.Tensor | None:
+        """The ball in the robot frame (x, y in m) for this call, or None: walk only."""
+        return None
+
+    def _kick_net(self, obs: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError("a ball needs a kick network (bhuman_kick.py)")
+
+    def _kick_obs(self, gravity: torch.Tensor, ball_pos: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError("a ball needs a kick network (bhuman_kick.py)")
+
     def inference(self) -> torch.Tensor:
         cfg = self.cfg
         gravity = self._gravity()
@@ -116,8 +133,14 @@ class BHumanWalkPolicy(Policy):
                   f"by setting {cfg.__class__.__name__}.enable_safety_fallback to False.")
             self.controller.safety_stop()
 
-        cmd = list(self._command())
-        should_stop = not any(cmd)
+        ball = self._ball()
+        if ball is not None:  # beyond the kick's range: walk to the ball (bhuman_k1.py's stand-in)
+            bx, by = float(ball[0]), float(ball[1])
+            cmd = [min(max(0.8 * bx, -0.5), 1.0), min(max(0.8 * by, -0.5), 0.5),
+                   min(max(1.5 * math.atan2(by, bx), -2.0), 2.0)]
+        else:
+            cmd = list(self._command())
+        should_stop = ball is None and not any(cmd)
         if self.history is None:  # their resetHistoryData: last targets = the measured angles
             self.last_target = self.robot.data.joint_pos.float().cpu().clone()
             self.history = deque(maxlen=cfg.history)
@@ -125,7 +148,7 @@ class BHumanWalkPolicy(Policy):
                 self._push(gravity, init=True)
 
         slow = all(abs(c) < s for c, s in zip(cmd, cfg.slow_step))
-        if not slow:
+        if self.kicking or not slow:
             self.slow_walk_start = self.time
         walking = not should_stop
         if should_stop and self.time - self.slow_walk_start < cfg.low_speed_stand_s - 1e-6:
@@ -136,18 +159,35 @@ class BHumanWalkPolicy(Policy):
             self.t_base = 0.0
 
         self._push(gravity, init=False)
-        _, qd = self._legs()
-        phase = 2 * math.pi * self.t_base
-        obs = torch.cat([
-            torch.cat(list(reversed(self.history))),
-            torch.tensor(cmd if walking else [0.0, 0.0, 0.0], dtype=torch.float32),
-            torch.tensor([math.cos(phase), math.sin(phase)] if walking else [0.0, 0.0]),
-            qd * cfg.vel_factor,
-            torch.tensor([self.raw_freq]),
-            torch.zeros(6),
-        ]).float()
-        with torch.no_grad():
-            out = self._model(obs).reshape(-1).float().cpu()
+        dist = float(torch.linalg.norm(ball)) if ball is not None else math.inf
+        ball_pos = None
+        if ball is not None:  # their ball inputs: clipped at 2 m; the previous ball resets on a jump
+            ball_pos = ball.float() * min(1.0, cfg.ball_clip / max(dist, 1e-9))
+            if float(torch.linalg.norm(ball_pos - self.old_ball)) > cfg.old_ball_jump:
+                self.old_ball = ball_pos.clone()
+        threshold = cfg.policy_switch + (
+            cfg.hysteresis if self.last_ball_dist < cfg.policy_switch else -cfg.hysteresis)
+        self.kicking = ball is not None and walking and dist <= threshold
+        if self.kicking:
+            self.last_ball_dist = dist - cfg.hysteresis
+            with torch.no_grad():
+                out = self._kick_net(self._kick_obs(gravity, ball_pos)).reshape(-1).float().cpu()
+        else:
+            self.last_ball_dist = dist + cfg.hysteresis
+            _, qd = self._legs()
+            phase = 2 * math.pi * self.t_base
+            obs = torch.cat([
+                torch.cat(list(reversed(self.history))),
+                torch.tensor(cmd if walking else [0.0, 0.0, 0.0], dtype=torch.float32),
+                torch.tensor([math.cos(phase), math.sin(phase)] if walking else [0.0, 0.0]),
+                qd * cfg.vel_factor,
+                torch.tensor([self.raw_freq]),
+                torch.zeros(6),
+            ]).float()
+            with torch.no_grad():
+                out = self._model(obs).reshape(-1).float().cpu()
+        if ball_pos is not None:
+            self.old_ball = ball_pos.clone()
         if out.numel() != 13:
             raise RuntimeError(f"policy returned {out.numel()} outputs; expected 13")
         self.raw_freq = float(out[12].clamp(-cfg.freq_clip, cfg.freq_clip))
@@ -186,3 +226,9 @@ class BHumanWalkPolicyCfg(PolicyCfg):
     slow_step: tuple = (0.075, 0.030, math.radians(10.0))
     low_speed_stand_s: float = 1.0
     stand_ankle_stiffness: tuple = (0.6, 0.8)
+    # The kick's switch (WalkingEngine.cpp): the kick network runs for a ball
+    # within policy_switch +- hysteresis m; balls past ball_clip m are fed at it.
+    policy_switch: float = 1.5
+    hysteresis: float = 0.3
+    ball_clip: float = 2.0
+    old_ball_jump: float = 0.2

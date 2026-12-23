@@ -29,6 +29,7 @@ class JoystickConfig:
     # logitech
     custom_mode_button: evdev.ecodes = evdev.ecodes.BTN_X
     rl_gait_button: evdev.ecodes = evdev.ecodes.BTN_A
+    kick_button: evdev.ecodes = evdev.ecodes.BTN_Y  # tasks with a kick (k1_bhuman_kick)
     x_axis: evdev.ecodes = evdev.ecodes.ABS_Y
     y_axis: evdev.ecodes = evdev.ecodes.ABS_X
     yaw_axis: evdev.ecodes = evdev.ecodes.ABS_Z
@@ -75,6 +76,8 @@ class RemoteControlService:
         self._topic_custom_mode = False
         self._topic_rl_gait = False
         self._topic_had_publisher = False
+        self._topic_kick = False
+        self._joystick_kick_held = False
 
         self._init_keyboard_control()
         self._start_keyboard_thread()
@@ -111,6 +114,7 @@ class RemoteControlService:
     def _init_keyboard_control(self):
         self.keyboard_start_custom_mode = False
         self.keyboard_start_rl_gait = False
+        self.keyboard_kick = False
 
     def _start_keyboard_thread(self):
         # Start a thread that reads stdin in cbreak mode and dispatches presses.
@@ -176,6 +180,9 @@ class RemoteControlService:
                 self.keyboard_start_custom_mode = True
             if key == "r":
                 self.keyboard_start_rl_gait = True
+            if key == "k":
+                self.keyboard_kick = True
+                message = "KICK requested"
             if key == "w":
                 old_x = self.vx
                 self.vx = min(self.vx + 0.1, self.config.max_vx)
@@ -244,6 +251,8 @@ class RemoteControlService:
                     self._topic_custom_mode = True
                 if getattr(msg, "a", False):
                     self._topic_rl_gait = True
+                if getattr(msg, "y", False):
+                    self._topic_kick = True
 
         self.ros_node.create_subscription(
             RemoteControllerState,
@@ -357,6 +366,18 @@ class RemoteControlService:
             )
             self._topic_rl_gait = False
             self.keyboard_start_rl_gait = False
+            return triggered
+
+    def kick_requested(self) -> bool:
+        """A kick was asked for (keyboard 'k', remote Y) since the last call.
+        Only tasks with a kick read it. A held Y counts once."""
+        held = self._joystick_pressed(self.config.kick_button)
+        with self._lock:
+            joystick_triggered = held and not self._joystick_kick_held
+            self._joystick_kick_held = held
+            triggered = joystick_triggered or self._topic_kick or self.keyboard_kick
+            self._topic_kick = False
+            self.keyboard_kick = False
             return triggered
 
     def _run_joystick(self):
