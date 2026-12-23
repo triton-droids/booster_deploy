@@ -46,6 +46,9 @@ class BoosterRobotControllerCfg:
     # A platform_interfaces/GazeTarget topic with head angles, for task policies that move the
     # head (k1_bhuman_look). None: no subscription, and platform_interfaces is not needed.
     gaze_topic: Optional[str] = None
+    # A platform_interfaces/HighLevelAction topic with a body velocity, for task policies that
+    # follow it (k1_bhuman_chase). Its gaze, kick and mode requests are not used.
+    action_topic: Optional[str] = None
 
 
 @configclass

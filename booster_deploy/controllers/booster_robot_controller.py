@@ -163,6 +163,10 @@ class BoosterRobotPortal:
         gaze_dtype = np.dtype([("yaw", float), ("pitch", float), ("time", float)])
         self.synced_gaze = SyncedArray("gaze", shape=(1,), dtype=gaze_dtype)
         self.synced_gaze.write(np.zeros((1,), dtype=gaze_dtype))
+        # The last requested body velocity (m/s, m/s, rad/s), the same way.
+        action_vel_dtype = np.dtype([("vx", float), ("vy", float), ("wz", float), ("time", float)])
+        self.synced_action_vel = SyncedArray("action_vel", shape=(1,), dtype=action_vel_dtype)
+        self.synced_action_vel.write(np.zeros((1,), dtype=action_vel_dtype))
 
     def _init_metrics(self):
         # initialize cross-process synced metrics
@@ -189,12 +193,14 @@ class BoosterRobotPortal:
 
         The subscription is run on a dedicated thread and spins a
         SingleThreadedExecutor for the `/low_state` topic, and for the gaze
-        topic if the task has one.
+        and action topics if the task has them.
         """
-        gaze_type = None
+        gaze_type = action_type = None
         if self.cfg.booster.gaze_topic is not None:
             # Imported here, before Custom mode: a missing workspace fails at start-up.
             from platform_interfaces.msg import GazeTarget as gaze_type
+        if self.cfg.booster.action_topic is not None:
+            from platform_interfaces.msg import HighLevelAction as action_type
 
         def low_state_service_executor():
             self.logger.info("Low state subscription started")
@@ -209,11 +215,16 @@ class BoosterRobotPortal:
                     history=HistoryPolicy.KEEP_LAST,
                 ),
             )
-            if gaze_type is not None:
+            for msg_type, topic, handler in (
+                (gaze_type, self.cfg.booster.gaze_topic, self._gaze_handler),
+                (action_type, self.cfg.booster.action_topic, self._action_handler),
+            ):
+                if msg_type is None:
+                    continue
                 low_state_node.create_subscription(
-                    gaze_type,
-                    self.cfg.booster.gaze_topic,
-                    self._gaze_handler,
+                    msg_type,
+                    topic,
+                    handler,
                     QoSProfile(
                         depth=1,
                         reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -309,6 +320,15 @@ class BoosterRobotPortal:
         gaze = np.zeros((1,), dtype=self.synced_gaze.dtype)
         gaze[0] = (yaw, pitch, time.monotonic())
         self.synced_gaze.write(gaze)
+
+    def _action_handler(self, msg) -> None:
+        """Keep the last requested velocity; an invalid one counts as a request to stand."""
+        vel = [float(msg.vx), float(msg.vy), float(msg.wz)]
+        if not msg.velocity_valid or not all(math.isfinite(v) for v in vel):
+            vel = [0.0, 0.0, 0.0]
+        out = np.zeros((1,), dtype=self.synced_action_vel.dtype)
+        out[0] = (*vel, time.monotonic())
+        self.synced_action_vel.write(out)
 
     def create_low_cmd_publisher(self, name):
         self.publish_node = rclpy.create_node(name)
@@ -795,6 +815,14 @@ class BoosterRobotController(BaseController):
         if gaze["time"] == 0.0:
             return None
         return float(gaze["yaw"]), float(gaze["pitch"]), time.monotonic() - float(gaze["time"])
+
+    def action_velocity(self) -> tuple[float, float, float, float] | None:
+        """The last requested (vx, vy, wz, age in s), or None before the first one."""
+        vel = self.portal.synced_action_vel.read()[0]
+        if vel["time"] == 0.0:
+            return None
+        return (float(vel["vx"]), float(vel["vy"]), float(vel["wz"]),
+                time.monotonic() - float(vel["time"]))
 
     def update_vel_command(self):
         if not self._velocity_commands_enabled:
