@@ -1,6 +1,8 @@
 """k1_bhuman_walk: B-Human's K1 walk with their gains and stand pose.
 k1_bhuman_kick: the same walk, and their kick at a ball placed by hand
 (keyboard 'k' or remote Y while standing; bhuman_kick.py).
+k1_bhuman_look: the same walk, with the head following /platform/gaze_target
+(bhuman_look.py).
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -14,6 +16,7 @@ from booster_deploy.utils.isaaclab.configclass import configclass
 from booster_deploy.utils.registry import register_task
 
 from ...bhuman_kick import BHumanKickPolicyCfg
+from ...bhuman_look import BHumanLookPolicyCfg
 from ...bhuman_walk import BHumanWalkPolicyCfg
 
 _ARM_ROLL, _ELBOW_YAW = math.radians(78.0), math.radians(30.0)
@@ -87,3 +90,16 @@ class K1BHumanKickTaskCfg(K1BHumanWalkControllerCfg):
 
 
 register_task("k1_bhuman_kick", K1BHumanKickTaskCfg())
+
+
+@configclass
+class K1BHumanLookTaskCfg(K1BHumanWalkControllerCfg):
+    policy: BHumanLookPolicyCfg = BHumanLookPolicyCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk.onnx"
+        self.booster.gaze_topic = "/platform/gaze_target"
+
+
+register_task("k1_bhuman_look", K1BHumanLookTaskCfg())

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+import math
 import signal
 import time
 import threading
@@ -158,6 +159,11 @@ class BoosterRobotPortal:
             dtype=command_dtype,
         )
 
+        # The last gaze angles (rad) and their time.monotonic(); time 0: none yet.
+        gaze_dtype = np.dtype([("yaw", float), ("pitch", float), ("time", float)])
+        self.synced_gaze = SyncedArray("gaze", shape=(1,), dtype=gaze_dtype)
+        self.synced_gaze.write(np.zeros((1,), dtype=gaze_dtype))
+
     def _init_metrics(self):
         # initialize cross-process synced metrics
         max_events = self.cfg.booster.metrics_max_events
@@ -182,8 +188,13 @@ class BoosterRobotPortal:
         """Start ROS 2 subscription loop on a dedicated thread.
 
         The subscription is run on a dedicated thread and spins a
-        SingleThreadedExecutor for the `/low_state` topic.
+        SingleThreadedExecutor for the `/low_state` topic, and for the gaze
+        topic if the task has one.
         """
+        gaze_type = None
+        if self.cfg.booster.gaze_topic is not None:
+            # Imported here, before Custom mode: a missing workspace fails at start-up.
+            from platform_interfaces.msg import GazeTarget as gaze_type
 
         def low_state_service_executor():
             self.logger.info("Low state subscription started")
@@ -198,6 +209,17 @@ class BoosterRobotPortal:
                     history=HistoryPolicy.KEEP_LAST,
                 ),
             )
+            if gaze_type is not None:
+                low_state_node.create_subscription(
+                    gaze_type,
+                    self.cfg.booster.gaze_topic,
+                    self._gaze_handler,
+                    QoSProfile(
+                        depth=1,
+                        reliability=ReliabilityPolicy.BEST_EFFORT,
+                        history=HistoryPolicy.KEEP_LAST,
+                    ),
+                )
 
             executor = SingleThreadedExecutor()
             executor.add_node(low_state_node)
@@ -276,6 +298,17 @@ class BoosterRobotPortal:
         except Exception as e:
             self.is_running = False
             self.safety_abort(f"error in _low_state_handler: {e}")
+
+    def _gaze_handler(self, msg) -> None:
+        """Keep the last head angles. A bad message is dropped, never fatal: the head then holds."""
+        if msg.mode != msg.MODE_ANGLES:
+            return
+        yaw, pitch = float(msg.gaze_yaw_rad), float(msg.gaze_pitch_rad)
+        if not (math.isfinite(yaw) and math.isfinite(pitch)):
+            return
+        gaze = np.zeros((1,), dtype=self.synced_gaze.dtype)
+        gaze[0] = (yaw, pitch, time.monotonic())
+        self.synced_gaze.write(gaze)
 
     def create_low_cmd_publisher(self, name):
         self.publish_node = rclpy.create_node(name)
@@ -755,6 +788,13 @@ class BoosterRobotController(BaseController):
             event.clear()
             return True
         return False
+
+    def gaze_target(self) -> tuple[float, float, float] | None:
+        """The last gaze (yaw, pitch in rad, age in s), or None before the first one."""
+        gaze = self.portal.synced_gaze.read()[0]
+        if gaze["time"] == 0.0:
+            return None
+        return float(gaze["yaw"]), float(gaze["pitch"]), time.monotonic() - float(gaze["time"])
 
     def update_vel_command(self):
         if not self._velocity_commands_enabled:

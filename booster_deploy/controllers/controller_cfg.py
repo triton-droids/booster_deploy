@@ -43,6 +43,9 @@ class BoosterRobotControllerCfg:
     # our K1 saw gaps up to 0.65 s in 71 min of runs (2026-12-22/23): measure before lowering
     # it, a false trip drops a walking robot.
     low_state_timeout_s: float = 1.0
+    # A platform_interfaces/GazeTarget topic with head angles, for task policies that move the
+    # head (k1_bhuman_look). None: no subscription, and platform_interfaces is not needed.
+    gaze_topic: Optional[str] = None
 
 
 @configclass
