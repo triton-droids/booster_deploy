@@ -31,6 +31,7 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
 
     def reset(self) -> None:
         super().reset()
+        self._next_note = 0.0
         self._seen_at = 0.0  # when the tracker last had the ball
         self.kick_heading = 0.0  # world yaw (IMU) the ball is kicked to
 
@@ -55,9 +56,14 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
             if not self.chasing or seen is None:
                 return None
             x, y, std, unseen = seen
-            if (math.hypot(x, y) > cfg.trigger_distance or abs(math.atan2(y, x)) > cfg.trigger_bearing
-                    or std > cfg.trigger_std or unseen > cfg.trigger_unseen_s
-                    or any(self._stick())):
+            if math.hypot(x, y) > cfg.trigger_distance or any(self._stick()):
+                return None
+            if (abs(math.atan2(y, x)) > cfg.trigger_bearing or std > cfg.trigger_std
+                    or unseen > cfg.trigger_unseen_s):
+                if self.time >= self._next_note:
+                    self._next_note = self.time + 1.0
+                    print(f"[kick] not yet: ball at x={x:.2f} m, y={y:+.2f} m, std {std:.2f} m, "
+                          f"seen {unseen:.1f} s ago", flush=True)
                 return None
             self._kick_until = self.time + cfg.kick_s
             self._seen_at = self.time
@@ -93,10 +99,13 @@ class BHumanSoccerPolicyCfg(BHumanChasePolicyCfg, BHumanKickPolicyCfg):
     kick_s: float = 5.0  # the longest a kick may take, its last steps to the ball included
     trigger_distance: float = 0.7  # m; the chase itself stops about 0.5 m from the ball
     trigger_bearing: float = 0.35  # rad
-    trigger_std: float = 0.15  # m
-    trigger_unseen_s: float = 1.2  # the K1 sees a frame about every 0.5 s
+    # On the K1 a detection is 0.9 s old when it arrives, and up to 2 s before the next one. The
+    # tracker's std grows with that age (0.35-0.75 m for a ball lying still, whose place moves
+    # by 1 cm), so these only refuse what the tracker is about to drop.
+    trigger_std: float = 0.9  # m
+    trigger_unseen_s: float = 2.0
     ball_left_distance: float = 1.2  # m
-    lost_s: float = 0.5  # without a tracked ball
+    lost_s: float = 1.5  # without a tracked ball: long enough to finish the kick at its last place
     # A soft kick; k1_bhuman_kick's is strong=True, target_speed=3.4.
     strong: bool = False
     target_speed: float = 1.5  # m/s
