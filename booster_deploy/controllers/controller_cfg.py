@@ -47,11 +47,21 @@ class BoosterRobotControllerCfg:
     # head (k1_bhuman_look). None: no subscription, and platform_interfaces is not needed.
     gaze_topic: Optional[str] = None
     # A platform_interfaces/HighLevelAction topic with a body velocity, for task policies that
-    # follow it (k1_bhuman_chase). Its gaze, kick and mode requests are not used.
+    # follow it (k1_bhuman_chase). k1_bhuman_soccer_bt also uses its kick requests; its gaze and
+    # mode requests are not used.
     action_topic: Optional[str] = None
     # The ball chase's status (std_msgs/String, JSON) with the tracked ball in the robot frame,
     # for task policies that kick a ball they see (k1_bhuman_soccer).
     ball_topic: Optional[str] = None
+    # The soccer stack's software emergency stop (std_msgs/Bool, latched). While it is on, the
+    # tasks that follow the stack stand still, the remote's sticks included; without a clear
+    # "off" they do not chase or kick. It never damps: a stop also trips on late IMU data.
+    estop_topic: Optional[str] = None
+    # The safety node's status (diagnostic_msgs/DiagnosticArray, 1 Hz). /safety/estop is only sent
+    # on a change, so a dead safety node shows here: no healthy report for this long (s) counts
+    # as no "off".
+    safety_status_topic: Optional[str] = None
+    safety_status_timeout_s: float = 3.5
 
 
 @configclass

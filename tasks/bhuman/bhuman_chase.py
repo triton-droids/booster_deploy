@@ -12,6 +12,11 @@ when chasing is switched off, when the request is older than
 action_timeout_s, and when the stack asks for zero (no ball, at the ball, its
 emergency stop). Any stick or key velocity switches chasing off and takes
 over. There is no obstacle avoidance here.
+
+The stack's emergency stop (the controller's stack_stop()) switches chasing
+off and zeroes the sticks too; she stands. Without a clear "off" from a live
+safety node chasing is off as well, but the sticks work. Afterwards Y starts
+chasing again; nothing resumes by itself.
 """
 
 from __future__ import annotations
@@ -37,6 +42,11 @@ class BHumanChasePolicy(BHumanLookPolicy):
         self.chasing = on
         self.chase_cmd = [0.0, 0.0, 0.0]
 
+    def _stack_stop(self) -> tuple[str, bool]:
+        # Only BoosterRobotController (and a test) has a stack that can stop her.
+        read = getattr(self.controller, "stack_stop", None)
+        return read() if read is not None else ("", False)
+
     def _requested(self) -> tuple[float, ...]:
         read = getattr(self.controller, "action_velocity", None)
         action = read() if read is not None else None
@@ -51,6 +61,13 @@ class BHumanChasePolicy(BHumanLookPolicy):
         manual = super()._command()
         poll = getattr(self.controller, "kick_requested", None)
         pressed = poll is not None and poll()
+        why, estop = self._stack_stop()
+        if why:
+            if self.chasing:
+                self._set_chasing(False, why)
+            elif pressed:
+                print(f"[chase] not started: {why}", flush=True)
+            return (0.0, 0.0, 0.0) if estop else manual
         if any(manual):
             if self.chasing:
                 self._set_chasing(False, "the remote took over")

@@ -14,7 +14,7 @@ import torch
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor, ExternalShutdownException
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, HistoryPolicy
 from booster_interface.msg import BoosterApiReqMsg, LowState, LowCmd, MotorCmd
 from booster_interface.srv import RpcService
 
@@ -81,6 +81,11 @@ class BoosterRobotPortal:
         self.safety_abort_event = mp.Event()
         # time.monotonic() of the last /low_state (the clock is shared by all processes).
         self._low_state_time = mp.Value("d", 0.0, lock=False)
+        # The soccer stack: its emergency stop (-1: none received yet), and time.monotonic() of
+        # the safety node's last healthy status and of the last kick request (0: none).
+        self._estop = mp.Value("i", -1, lock=False)
+        self._safety_time = mp.Value("d", 0.0, lock=False)
+        self._stack_kick_time = mp.Value("d", 0.0, lock=False)
         self.is_running = True
         def signal_handler(sig, frame):
             if mp.current_process().name == "MainProcess":
@@ -197,9 +202,9 @@ class BoosterRobotPortal:
 
         The subscription is run on a dedicated thread and spins a
         SingleThreadedExecutor for the `/low_state` topic, and for the gaze,
-        action and ball topics if the task has them.
+        action, ball and safety topics if the task has them.
         """
-        gaze_type = action_type = ball_type = None
+        gaze_type = action_type = ball_type = estop_type = safety_type = None
         if self.cfg.booster.gaze_topic is not None:
             # Imported here, before Custom mode: a missing workspace fails at start-up.
             from platform_interfaces.msg import GazeTarget as gaze_type
@@ -207,6 +212,10 @@ class BoosterRobotPortal:
             from platform_interfaces.msg import HighLevelAction as action_type
         if self.cfg.booster.ball_topic is not None:
             from std_msgs.msg import String as ball_type
+        if self.cfg.booster.estop_topic is not None:
+            from std_msgs.msg import Bool as estop_type
+        if self.cfg.booster.safety_status_topic is not None:
+            from diagnostic_msgs.msg import DiagnosticArray as safety_type
 
         def low_state_service_executor():
             self.logger.info("Low state subscription started")
@@ -221,10 +230,19 @@ class BoosterRobotPortal:
                     history=HistoryPolicy.KEEP_LAST,
                 ),
             )
-            for msg_type, topic, handler in (
-                (gaze_type, self.cfg.booster.gaze_topic, self._gaze_handler),
-                (action_type, self.cfg.booster.action_topic, self._action_handler),
-                (ball_type, self.cfg.booster.ball_topic, self._ball_handler),
+            best_effort = dict(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            b = self.cfg.booster
+            for msg_type, topic, handler, qos in (
+                (gaze_type, b.gaze_topic, self._gaze_handler, best_effort),
+                # A kick request is in one message only: none may be lost or replaced.
+                (action_type, b.action_topic, self._action_handler,
+                 dict(depth=5, reliability=ReliabilityPolicy.RELIABLE)),
+                (ball_type, b.ball_topic, self._ball_handler, best_effort),
+                # Latched: a stop from before this start must arrive too.
+                (estop_type, b.estop_topic, self._estop_handler,
+                 dict(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                      durability=DurabilityPolicy.TRANSIENT_LOCAL)),
+                (safety_type, b.safety_status_topic, self._safety_status_handler, best_effort),
             ):
                 if msg_type is None:
                     continue
@@ -232,11 +250,7 @@ class BoosterRobotPortal:
                     msg_type,
                     topic,
                     handler,
-                    QoSProfile(
-                        depth=1,
-                        reliability=ReliabilityPolicy.BEST_EFFORT,
-                        history=HistoryPolicy.KEEP_LAST,
-                    ),
+                    QoSProfile(history=HistoryPolicy.KEEP_LAST, **qos),
                 )
 
             executor = SingleThreadedExecutor()
@@ -336,6 +350,19 @@ class BoosterRobotPortal:
         out = np.zeros((1,), dtype=self.synced_action_vel.dtype)
         out[0] = (*vel, time.monotonic())
         self.synced_action_vel.write(out)
+        if msg.kick_type != msg.KICK_NONE:
+            self._stack_kick_time.value = time.monotonic()
+
+    def _estop_handler(self, msg) -> None:
+        self._estop.value = int(bool(msg.data))
+
+    def _safety_status_handler(self, msg) -> None:
+        # Only a healthy report counts: a separate process sends these, and goes on with an
+        # error after the safety node died. rclpy gives the level as bytes.
+        for s in msg.status:
+            level = s.level if isinstance(s.level, int) else int.from_bytes(s.level, "little")
+            if s.name == "humanoid_safety/supervisor" and level == 0:
+                self._safety_time.value = time.monotonic()
 
     def _ball_handler(self, msg) -> None:
         """Keep the tracked ball; anything else (lost, no transform, bad JSON) means no ball."""
@@ -844,6 +871,27 @@ class BoosterRobotController(BaseController):
             return None
         return (float(vel["vx"]), float(vel["vy"]), float(vel["wz"]),
                 time.monotonic() - float(vel["time"]))
+
+    def stack_stop(self) -> tuple[str, bool]:
+        """Why the soccer stack may not move the robot ("" if it may), and whether that is its
+        emergency stop, which stops the remote's sticks too."""
+        cfg, portal = self.cfg.booster, self.portal
+        if cfg.estop_topic is None:
+            return "", False
+        if portal._estop.value == 1:
+            return "emergency stop", True
+        if portal._estop.value != 0:
+            return "no emergency-stop signal yet", False
+        if (cfg.safety_status_topic is not None
+                and time.monotonic() - portal._safety_time.value > cfg.safety_status_timeout_s):
+            return "the safety node is silent or unhealthy", False
+        return "", False
+
+    def stack_kick(self) -> bool:
+        """The soccer stack asked for a kick since the last call, at most 0.5 s ago."""
+        asked = self.portal._stack_kick_time.value
+        self.portal._stack_kick_time.value = 0.0
+        return asked > 0.0 and time.monotonic() - asked < 0.5
 
     def tracked_ball(self) -> tuple[float, float, float, float] | None:
         """The ball as (x ahead, y left, std in m, s since it was last seen), or None."""

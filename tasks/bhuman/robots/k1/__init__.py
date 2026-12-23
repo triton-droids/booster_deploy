@@ -7,6 +7,9 @@ k1_bhuman_chase: k1_bhuman_look, and on Y (or keyboard 'k') the body follows
 the velocity in /platform/high_level_action (bhuman_chase.py).
 k1_bhuman_soccer: k1_bhuman_chase, and at the ball one B-Human kick
 (bhuman_soccer.py).
+k1_bhuman_soccer_bt: the same, but the soccer stack's behavior tree decides
+when to kick, and one Y plays on until it is stopped. It goes with the launch
+profile booster_k1_rl_soccer.
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -120,6 +123,8 @@ class K1BHumanChaseTaskCfg(K1BHumanWalkControllerCfg):
         self.policy.checkpoint_path = "robots/k1/models/K1_walk.onnx"
         self.booster.gaze_topic = "/platform/gaze_target"
         self.booster.action_topic = "/platform/high_level_action"
+        self.booster.estop_topic = "/safety/estop"
+        self.booster.safety_status_topic = "/safety/status"
 
 
 register_task("k1_bhuman_chase", K1BHumanChaseTaskCfg())
@@ -135,7 +140,24 @@ class K1BHumanSoccerTaskCfg(K1BHumanWalkControllerCfg):
         self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_inner.onnx"
         self.booster.gaze_topic = "/platform/gaze_target"
         self.booster.action_topic = "/platform/high_level_action"
+        self.booster.estop_topic = "/safety/estop"
+        self.booster.safety_status_topic = "/safety/status"
         self.booster.ball_topic = "/ball_chase/status"
 
 
 register_task("k1_bhuman_soccer", K1BHumanSoccerTaskCfg())
+
+
+@configclass
+class K1BHumanSoccerBTTaskCfg(K1BHumanSoccerTaskCfg):
+    """k1_bhuman_soccer, kicking when the soccer stack's behavior tree asks for it."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.kick_from_stack = True
+        # The tree asks at 0.65 m and 0.30 rad (its walk_in_* parameters), a few 0.1 s earlier.
+        self.policy.trigger_distance = 0.8
+        self.policy.trigger_bearing = 0.45
+
+
+register_task("k1_bhuman_soccer_bt", K1BHumanSoccerBTTaskCfg())
