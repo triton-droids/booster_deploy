@@ -87,6 +87,10 @@ class BHumanKickPolicy(BHumanWalkPolicy):
             return self.ball
         return None
 
+    def _kick_direction(self) -> float:
+        """Where the ball goes, relative to the robot's heading (rad)."""
+        return self.cfg.kick_direction
+
     def _kick_net(self, obs: torch.Tensor) -> torch.Tensor:
         return self._kick_model(obs)
 
@@ -95,7 +99,7 @@ class BHumanKickPolicy(BHumanWalkPolicy):
         q, qd = self._legs()
         gyro = self.robot.data.root_ang_vel_b.float().cpu()
         phase = 2 * math.pi * self.t_base  # the kick only runs while walking
-        d = _wrap(cfg.kick_direction)
+        d = _wrap(self._kick_direction())
         return torch.cat([
             gravity, gyro,
             ball_pos * cfg.ball_factor, torch.tensor([d / math.pi]),

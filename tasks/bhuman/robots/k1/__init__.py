@@ -5,6 +5,8 @@ k1_bhuman_look: the same walk, with the head following /platform/gaze_target
 (bhuman_look.py).
 k1_bhuman_chase: k1_bhuman_look, and on Y (or keyboard 'k') the body follows
 the velocity in /platform/high_level_action (bhuman_chase.py).
+k1_bhuman_soccer: k1_bhuman_chase, and at the ball one B-Human kick
+(bhuman_soccer.py).
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -20,6 +22,7 @@ from booster_deploy.utils.registry import register_task
 from ...bhuman_chase import BHumanChasePolicyCfg
 from ...bhuman_kick import BHumanKickPolicyCfg
 from ...bhuman_look import BHumanLookPolicyCfg
+from ...bhuman_soccer import BHumanSoccerPolicyCfg
 from ...bhuman_walk import BHumanWalkPolicyCfg
 
 _ARM_ROLL, _ELBOW_YAW = math.radians(78.0), math.radians(30.0)
@@ -120,3 +123,19 @@ class K1BHumanChaseTaskCfg(K1BHumanWalkControllerCfg):
 
 
 register_task("k1_bhuman_chase", K1BHumanChaseTaskCfg())
+
+
+@configclass
+class K1BHumanSoccerTaskCfg(K1BHumanWalkControllerCfg):
+    policy: BHumanSoccerPolicyCfg = BHumanSoccerPolicyCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk.onnx"
+        self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_inner.onnx"
+        self.booster.gaze_topic = "/platform/gaze_target"
+        self.booster.action_topic = "/platform/high_level_action"
+        self.booster.ball_topic = "/ball_chase/status"
+
+
+register_task("k1_bhuman_soccer", K1BHumanSoccerTaskCfg())

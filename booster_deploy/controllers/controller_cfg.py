@@ -49,6 +49,9 @@ class BoosterRobotControllerCfg:
     # A platform_interfaces/HighLevelAction topic with a body velocity, for task policies that
     # follow it (k1_bhuman_chase). Its gaze, kick and mode requests are not used.
     action_topic: Optional[str] = None
+    # The ball chase's status (std_msgs/String, JSON) with the tracked ball in the robot frame,
+    # for task policies that kick a ball they see (k1_bhuman_soccer).
+    ball_topic: Optional[str] = None
 
 
 @configclass

@@ -167,6 +167,10 @@ class BoosterRobotPortal:
         action_vel_dtype = np.dtype([("vx", float), ("vy", float), ("wz", float), ("time", float)])
         self.synced_action_vel = SyncedArray("action_vel", shape=(1,), dtype=action_vel_dtype)
         self.synced_action_vel.write(np.zeros((1,), dtype=action_vel_dtype))
+        # The tracked ball: x ahead, y left (m), its std (m), s since it was seen; time 0: no ball.
+        ball_dtype = np.dtype([(k, float) for k in ("x", "y", "std", "unseen", "time")])
+        self.synced_ball = SyncedArray("ball", shape=(1,), dtype=ball_dtype)
+        self.synced_ball.write(np.zeros((1,), dtype=ball_dtype))
 
     def _init_metrics(self):
         # initialize cross-process synced metrics
@@ -192,15 +196,17 @@ class BoosterRobotPortal:
         """Start ROS 2 subscription loop on a dedicated thread.
 
         The subscription is run on a dedicated thread and spins a
-        SingleThreadedExecutor for the `/low_state` topic, and for the gaze
-        and action topics if the task has them.
+        SingleThreadedExecutor for the `/low_state` topic, and for the gaze,
+        action and ball topics if the task has them.
         """
-        gaze_type = action_type = None
+        gaze_type = action_type = ball_type = None
         if self.cfg.booster.gaze_topic is not None:
             # Imported here, before Custom mode: a missing workspace fails at start-up.
             from platform_interfaces.msg import GazeTarget as gaze_type
         if self.cfg.booster.action_topic is not None:
             from platform_interfaces.msg import HighLevelAction as action_type
+        if self.cfg.booster.ball_topic is not None:
+            from std_msgs.msg import String as ball_type
 
         def low_state_service_executor():
             self.logger.info("Low state subscription started")
@@ -218,6 +224,7 @@ class BoosterRobotPortal:
             for msg_type, topic, handler in (
                 (gaze_type, self.cfg.booster.gaze_topic, self._gaze_handler),
                 (action_type, self.cfg.booster.action_topic, self._action_handler),
+                (ball_type, self.cfg.booster.ball_topic, self._ball_handler),
             ):
                 if msg_type is None:
                     continue
@@ -329,6 +336,20 @@ class BoosterRobotPortal:
         out = np.zeros((1,), dtype=self.synced_action_vel.dtype)
         out[0] = (*vel, time.monotonic())
         self.synced_action_vel.write(out)
+
+    def _ball_handler(self, msg) -> None:
+        """Keep the tracked ball; anything else (lost, no transform, bad JSON) means no ball."""
+        out = np.zeros((1,), dtype=self.synced_ball.dtype)
+        try:
+            world = json.loads(msg.data)["world_model"]
+            if world["status"] in ("tracking", "coasting"):
+                ball = [float(v) for v in (*world["position_robot"], world["position_std_m"],
+                                           world["since_seen_s"])]
+                if len(ball) == 4 and all(math.isfinite(v) for v in ball):
+                    out[0] = (*ball, time.monotonic())
+        except (KeyError, TypeError, ValueError):
+            pass
+        self.synced_ball.write(out)
 
     def create_low_cmd_publisher(self, name):
         self.publish_node = rclpy.create_node(name)
@@ -823,6 +844,14 @@ class BoosterRobotController(BaseController):
             return None
         return (float(vel["vx"]), float(vel["vy"]), float(vel["wz"]),
                 time.monotonic() - float(vel["time"]))
+
+    def tracked_ball(self) -> tuple[float, float, float, float] | None:
+        """The ball as (x ahead, y left, std in m, s since it was last seen), or None."""
+        ball = self.portal.synced_ball.read()[0]
+        age = time.monotonic() - float(ball["time"])
+        if ball["time"] == 0.0 or age > 0.5:
+            return None
+        return float(ball["x"]), float(ball["y"]), float(ball["std"]), float(ball["unseen"]) + age
 
     def update_vel_command(self):
         if not self._velocity_commands_enabled:
