@@ -128,7 +128,7 @@ class LocomotionPolicy(Policy):
                     f"{self.cfg.__class__.__name__}.enable_safety_fallback "
                     "to False."
                 )
-                self.controller.stop()
+                self.controller.safety_stop()
 
         command = self.controller.vel_command
         if command is None:

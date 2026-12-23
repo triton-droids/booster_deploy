@@ -106,6 +106,12 @@ class VelocityCommand(Commands):
             return min(value, self.vx_forward_max)
         return max(value, -self.vx_backward_max)
 
+    def set_clamped(self, vx: float, vy: float, vyaw: float) -> None:
+        """Set a command given in m/s and rad/s, clipped to the task's limits."""
+        self.lin_vel_x = self.clamp_vx(float(vx))
+        self.lin_vel_y = max(-self.vy_max, min(float(vy), self.vy_max))
+        self.ang_vel_yaw = max(-self.vyaw_max, min(float(vyaw), self.vyaw_max))
+
     def scale_vx(self, normalized_value: float) -> float:
         """Scale a normalized vx command with direction-specific factors."""
         if normalized_value >= 0.0:
@@ -226,6 +232,11 @@ class BaseController:
     def stop(self) -> None:
         """Stop and clean up the deployment session."""
         self.is_running = False
+
+    def safety_stop(self) -> None:
+        """Stop because something is wrong (a fall, lost state). On the robot this
+        ends in damping, whatever exit_mode says; stop() is a normal end."""
+        self.stop()
 
     @abstractmethod
     def ctrl_step(self, dof_targets: torch.Tensor) -> None:

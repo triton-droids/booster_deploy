@@ -39,6 +39,10 @@ class BoosterRobotControllerCfg:
     remote_max_vx: float = 1.0
     remote_max_vy: float = 1.0
     remote_max_vyaw: float = 1.0
+    # Stop into damping when no /low_state arrived for this long (s). A Python subscriber on
+    # our K1 saw gaps up to 0.65 s in 71 min of runs (2026-12-22/23): measure before lowering
+    # it, a false trip drops a walking robot.
+    low_state_timeout_s: float = 1.0
 
 
 @configclass

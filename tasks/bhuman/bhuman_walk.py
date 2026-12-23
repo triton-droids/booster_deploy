@@ -114,7 +114,7 @@ class BHumanWalkPolicy(Policy):
         if cfg.enable_safety_fallback and gravity[2] > -0.5:
             print("\nFalling detected, stopping policy for safety. You can disable safety fallback "
                   f"by setting {cfg.__class__.__name__}.enable_safety_fallback to False.")
-            self.controller.stop()
+            self.controller.safety_stop()
 
         cmd = list(self._command())
         should_stop = not any(cmd)

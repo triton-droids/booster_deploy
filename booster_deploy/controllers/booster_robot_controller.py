@@ -28,9 +28,10 @@ class _RobotModeInt:
 
 _LOC_API_CHANGE_MODE = 2000
 _LOC_API_GET_STATUS = 2018
+_RPC_TIMEOUT_S = 2.0
 
 from .controller_cfg import ControllerCfg
-from .base_controller import BaseController, BoosterRobot
+from .base_controller import BaseController, BoosterRobot, VelocityCommand
 from ..utils.synced_array import SyncedArray
 from ..utils.metrics import SyncedMetrics
 from ..utils.isaaclab import math as lab_math
@@ -61,13 +62,21 @@ class BoosterRobotPortal:
         b = cfg.booster
         self.remoteControlService = RemoteControlService(JoystickConfig(
             max_vx=b.remote_max_vx, max_vy=b.remote_max_vy, max_vyaw=b.remote_max_vyaw))
-        print(f"Remote at full stick: vx {b.remote_max_vx:g} m/s, vy {b.remote_max_vy:g} m/s, "
-              f"vyaw {b.remote_max_vyaw:g} rad/s")
+        if cfg.vel_command is not None:
+            full = VelocityCommand(cfg.vel_command)  # what the task's own limits leave of it
+            full.set_clamped(b.remote_max_vx, b.remote_max_vy, b.remote_max_vyaw)
+            print(f"Remote at full stick: vx {full.lin_vel_x:g} m/s forward, "
+                  f"{-full.clamp_vx(-b.remote_max_vx):g} m/s back, vy {full.lin_vel_y:g} m/s, "
+                  f"vyaw {full.ang_vel_yaw:g} rad/s")
         # Use multiprocessing.Event for inter-process communication
         self.exit_event = mp.Event()
         self.velocity_commands_enabled_event = mp.Event()
         self.task_start_event = mp.Event()
         self.low_state_received_event = threading.Event()
+        # Set by either process: leave Custom into damping, not exit_mode.
+        self.safety_abort_event = mp.Event()
+        # time.monotonic() of the last /low_state (the clock is shared by all processes).
+        self._low_state_time = mp.Value("d", 0.0, lock=False)
         self.is_running = True
         def signal_handler(sig, frame):
             if mp.current_process().name == "MainProcess":
@@ -81,7 +90,6 @@ class BoosterRobotPortal:
         self._init_metrics()
 
         self._cleanup_done = False
-        self._safety_abort = False
         self.inference_process = None  # Inference process reference
         self.low_cmd_publisher: rclpy.publisher.Publisher = None
         self.low_state_thread = None
@@ -90,6 +98,16 @@ class BoosterRobotPortal:
         # Initialize communication. Callbacks may start immediately and
         # reference `is_running` and `exit_event`, so ensure those are set.
         self._init_communication()
+
+    def safety_abort(self, reason: str) -> None:
+        """End the run and leave the robot in damping. Callable from both processes."""
+        self.logger.error("Safety stop: %s", reason)
+        self.safety_abort_event.set()
+        self.exit_event.set()
+
+    def low_state_age(self) -> float:
+        """Seconds since the last /low_state message."""
+        return time.monotonic() - self._low_state_time.value
 
     def _init_synced_buffer(self):
         action_dtype = np.dtype(
@@ -242,6 +260,7 @@ class BoosterRobotPortal:
             self._state_buf[0]["joint_vel"][:] = dof_vel
             self._state_buf[0]["feedback_torque"][:] = fb_torque
             self.synced_state.write(self._state_buf)
+            self._low_state_time.value = time.monotonic()
             self.low_state_received_event.set()
 
             # update velocity commands to synced_command
@@ -252,9 +271,8 @@ class BoosterRobotPortal:
             self.synced_command.write(cmd)
 
         except Exception as e:
-            self.logger.error(f"Error in _low_state_handler: {e}")
-            self.running = False
-            self.exit_event.set()
+            self.is_running = False
+            self.safety_abort(f"error in _low_state_handler: {e}")
 
     def create_low_cmd_publisher(self, name):
         self.publish_node = rclpy.create_node(name)
@@ -308,7 +326,12 @@ class BoosterRobotPortal:
             request.msg.body = json.dumps(body) if body is not None else ""
 
             future = self.rpc_service_client.call_async(request)
-            rclpy.spin_until_future_complete(self.publish_node, future)
+            rclpy.spin_until_future_complete(
+                self.publish_node, future, timeout_sec=_RPC_TIMEOUT_S)
+            if not future.done():  # never wait forever: this call also enters damping
+                self.rpc_service_client.remove_pending_request(future)
+                self.logger.error("booster_rpc_service timed out (api %s)", api_id)
+                return False, None
             result = future.result()
         except Exception as exc:
             self.logger.error("booster_rpc_service call failed: %s", exc)
@@ -432,7 +455,7 @@ class BoosterRobotPortal:
                     "(projected_gravity[2]=%.3f). Switching to damping mode.",
                     float(projected_gravity[2]),
                 )
-                self._safety_abort = True
+                self.safety_abort_event.set()
                 self._change_robot_mode("damping")
                 return False
 
@@ -662,13 +685,13 @@ class BoosterRobotPortal:
                 if self.inference_process is not None:
                     inference_process_alive = self.inference_process.is_alive()
                     if not inference_process_alive:
-                        self.logger.error("Inference process died unexpectedly")
                         self.is_running = False
-                        self.exit_event.set()
+                        if not self.exit_event.is_set():  # a normal end sets it first
+                            self.safety_abort("inference process died unexpectedly")
                         break
                 time.sleep(0.1)
 
-        exit_mode = "damping" if self._safety_abort else self.cfg.booster.exit_mode.strip().lower()
+        exit_mode = "damping" if self.safety_abort_event.is_set() else self.cfg.booster.exit_mode.strip().lower()
         exit_mode_display = "Walking" if exit_mode == "walk" else exit_mode.capitalize()
         self.logger.info(
             "Custom mode ended; explicitly switching to %s mode...",
@@ -724,9 +747,8 @@ class BoosterRobotController(BaseController):
             return
         cmd = self.portal.synced_command.read()[0]
 
-        self.vel_command.lin_vel_x = self.vel_command.scale_vx(cmd["vx"])
-        self.vel_command.lin_vel_y = cmd["vy"] * self.vel_command.vy_max
-        self.vel_command.ang_vel_yaw = cmd["vyaw"] * self.vel_command.vyaw_max
+        # Already in m/s and rad/s (JoystickConfig scales the stick): clip, do not scale again.
+        self.vel_command.set_clamped(cmd["vx"], cmd["vy"], cmd["vyaw"])
 
     def update_state(self) -> None:
         state = self.portal.synced_state.read()[0]
@@ -771,6 +793,10 @@ class BoosterRobotController(BaseController):
         super().stop()
         self.portal.exit_event.set()
 
+    def safety_stop(self):
+        super().stop()
+        self.portal.safety_abort("the policy asked for a safety stop")
+
     def run(self, stop_event=None):
         self.update_state()
         if self.vel_command is not None:
@@ -792,6 +818,11 @@ class BoosterRobotController(BaseController):
                 continue
             next_inference_time += self.cfg.policy_dt
 
+            age = self.portal.low_state_age()
+            if age > self.cfg.booster.low_state_timeout_s:
+                self.is_running = False
+                self.portal.safety_abort(f"no /low_state for {age:.2f} s")
+                break
             self.update_state()
             if self.vel_command is not None:
                 self.update_vel_command()

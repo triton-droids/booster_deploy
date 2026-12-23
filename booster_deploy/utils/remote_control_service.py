@@ -15,6 +15,10 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from booster_interface.msg import RemoteControllerState
 
+# RemoteControllerState.event values (SDL2) for a pad that went away:
+# SDL_JOYDEVICEREMOVED, SDL_CONTROLLERDEVICEREMOVED.
+_SDL_REMOVED = (0x606, 0x654)
+
 
 @dataclass
 class JoystickConfig:
@@ -70,6 +74,7 @@ class RemoteControlService:
         self.ros_runner = None
         self._topic_custom_mode = False
         self._topic_rl_gait = False
+        self._topic_had_publisher = False
 
         self._init_keyboard_control()
         self._start_keyboard_thread()
@@ -212,15 +217,18 @@ class RemoteControlService:
         self.ros_executor = SingleThreadedExecutor()
 
         def topic_callback(msg: RemoteControllerState):
+            if msg.event in _SDL_REMOVED:
+                self._stop_motion("remote controller disconnected")
+                return
             with self._lock:
                 self.vx = -float(msg.ly) * self.config.max_vx
                 self.vy = -float(msg.lx) * self.config.max_vy
                 self.vyaw = -float(msg.rx) * self.config.max_vyaw
 
-                if msg.hat_r:
-                    self.vyaw = self.config.max_vyaw * 0.5
-                elif msg.hat_l:
+                if msg.hat_r:  # right is negative, as for the stick
                     self.vyaw = -self.config.max_vyaw * 0.5
+                elif msg.hat_l:
+                    self.vyaw = self.config.max_vyaw * 0.5
                 if msg.hat_u:
                     self.vx = self.config.max_vx * 0.5
                 elif msg.hat_d:
@@ -248,10 +256,34 @@ class RemoteControlService:
         def ros_spinner():
             while self._running and rclpy.ok():
                 self.ros_executor.spin_once(timeout_sec=0.1)
+                self._check_topic_publisher()
 
         self.ros_runner = threading.Thread(target=ros_spinner, daemon=True)
         self.ros_runner.start()
         print("Subscribed to /remote_controller_state topic as fallback")
+
+    def _stop_motion(self, reason: str) -> None:
+        """Zero the velocity command: its source is gone, the last value must not stay."""
+        with self._lock:
+            moving = bool(self.vx or self.vy or self.vyaw)
+            self.vx = self.vy = self.vyaw = 0.0
+        if moving:
+            print(f"Velocity command set to zero: {reason}")
+
+    def _check_topic_publisher(self) -> None:
+        """Stop when /remote_controller_state loses its last publisher. The topic is
+        event-driven (a stick held still sends nothing), so silence alone is not a loss."""
+        present = self.ros_node.count_publishers("/remote_controller_state") > 0
+        if self._topic_had_publisher and not present:
+            self._stop_motion("/remote_controller_state has no publisher")
+        self._topic_had_publisher = present
+
+    def _joystick_pressed(self, button: int) -> bool:
+        """An unplugged pad raises OSError: not pressed, and no crash in Custom mode."""
+        try:
+            return self.joystick is not None and button in self.joystick.active_keys()
+        except OSError:
+            return False
 
     def _init_joystick(self) -> None:
         """Initialize and validate joystick connection using evdev."""
@@ -303,10 +335,7 @@ class RemoteControlService:
 
     def start_custom_mode(self) -> bool:
         """Check if custom mode button is pressed."""
-        joystick_triggered = (
-            self.joystick is not None
-            and self.config.custom_mode_button in self.joystick.active_keys()
-        )
+        joystick_triggered = self._joystick_pressed(self.config.custom_mode_button)
         with self._lock:
             triggered = (
                 joystick_triggered
@@ -319,10 +348,7 @@ class RemoteControlService:
 
     def start_rl_gait(self) -> bool:
         """Check if gait button is pressed."""
-        joystick_triggered = (
-            self.joystick is not None
-            and self.config.rl_gait_button in self.joystick.active_keys()
-        )
+        joystick_triggered = self._joystick_pressed(self.config.rl_gait_button)
         with self._lock:
             triggered = (
                 joystick_triggered
@@ -346,6 +372,10 @@ class RemoteControlService:
                     time.sleep(0.01)
             except Exception as e:
                 if not self._running:  # If the exception was caused by shutdown, no need to log
+                    break
+                self._stop_motion("joystick read failed")
+                if isinstance(e, OSError):  # unplugged: the keyboard still works
+                    print(f"Joystick lost: {e}")
                     break
                 print(f"Error in joystick polling loop: {e}")
                 time.sleep(0.05)

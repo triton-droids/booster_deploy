@@ -259,7 +259,7 @@ class SysIdChirpPolicy(Policy):
                 self.robot.data.root_quat_w.float().cpu(), torch.tensor([0.0, 0.0, -1.0]))
             if gravity[2] > -0.5:
                 print("\n[sysid] Trunk tilted over 60 deg, stopping for safety.")
-                self.controller.stop()
+                self.controller.safety_stop()
         if self.target is None:  # first call: start from the measured pose
             q = self.robot.data.joint_pos.float().cpu()
             self.target = torch.minimum(torch.maximum(q, self.q_lo), self.q_hi)
