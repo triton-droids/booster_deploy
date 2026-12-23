@@ -59,8 +59,13 @@ class CpuOnnxRunner:
             ) from exc
 
         self.device = device
+        # One thread: these networks take 0.1 ms, and by default the session's other threads
+        # spin between calls, which takes about a core from the vision on the same computer.
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
         self.session = ort.InferenceSession(
             path,
+            options,
             providers=["CPUExecutionProvider"],
         )
 
