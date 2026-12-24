@@ -8,7 +8,8 @@ call (the tracker itself carries an unseen ball for 2 s). The ball is to go
 where the robot-to-ball line pointed when the kick started.
 
 One Y, one kick: after it the chase is off and she stands. The kick ends when
-the ball has left or the tracker lost it, after kick_s, or at once with Y,
+the ball has left, is no longer in front of her feet or the tracker lost it,
+after kick_s, or at once with Y,
 any stick or key velocity, or whatever switches chasing off (bhuman_chase.py:
 the stack's emergency stop, a silent safety node). deploy.py's --max-speed
 does not limit the kick network's steps.
@@ -101,6 +102,8 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
             self._end_kick("time is up")
         elif seen is not None and math.hypot(seen[0], seen[1]) > cfg.ball_left_distance:
             self._end_kick("the ball left")
+        elif seen is not None and seen[0] < cfg.ball_passed_x:
+            self._end_kick("the ball is not in front any more")
         elif self.time - self._seen_at > cfg.lost_s:
             self._end_kick("the ball is lost")
         else:
@@ -128,6 +131,10 @@ class BHumanSoccerPolicyCfg(BHumanChasePolicyCfg, BHumanKickPolicyCfg):
     trigger_std: float = 0.9  # m
     trigger_unseen_s: float = 2.0
     ball_left_distance: float = 1.2  # m
+    # The camera shows about 0.5 s late that the ball is gone. Until then the tracker leaves it
+    # where it lay, she runs past that place, and the network turns after it (80-110 deg on the
+    # K1). Nearer than this it would be inside her foot (toes 0.09 m ahead, ball radius 0.10 m).
+    ball_passed_x: float = 0.13  # m ahead
     lost_s: float = 1.5  # without a tracked ball: long enough to finish the kick at its last place
     # A soft kick; k1_bhuman_kick's is strong=True, target_speed=3.4.
     strong: bool = False
