@@ -1,0 +1,8 @@
+K1_walk_rough_v1.onnx: a K1 walk trained by Triton Droids in k1_mjlab (bwalk), exported by
+triton-droids/robocup-simulations booster/bwalk_export.py.
+Checkpoint: model_2999.pt, sha256 7fe48b89337e5a602ceb49a02153650759bccd66ea1d7bc5395193fab2b6b35b.
+Run walk_rough_v1 (2026-12-24): B-Human's walk -> walk_plus_v1 -> rough ground, 3000 iterations each.
+The training started from B-Human's K1 walk (K1_walk.pth) and uses a port of their
+training code (github.com/bhuman/MachineLearning, IsaacGymRL, Apache-2.0): declare it in
+the Team Description Paper if used to play. Inputs and outputs are those of their
+K1_walk.onnx (tasks/bhuman/bhuman_walk.py).

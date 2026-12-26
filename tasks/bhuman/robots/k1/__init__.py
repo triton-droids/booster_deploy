@@ -10,6 +10,9 @@ k1_bhuman_soccer: k1_bhuman_chase, and at the ball one B-Human kick
 k1_bhuman_soccer_bt: the same, but the soccer stack's behavior tree decides
 when to kick, and one Y plays on until it is stopped. It goes with the launch
 profile booster_k1_rl_soccer.
+k1_walk_rough_v1: k1_bhuman_walk's engine, gains and limits with a walk network
+of ours (models/K1_walk_rough_v1.onnx and .txt: trained from theirs in
+triton-droids/robocup-simulations k1_mjlab, with pushes, noise and rough ground).
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -86,6 +89,16 @@ class K1BHumanWalkTaskCfg(K1BHumanWalkControllerCfg):
 
 
 register_task("k1_bhuman_walk", K1BHumanWalkTaskCfg())
+
+
+@configclass
+class K1WalkRoughV1TaskCfg(K1BHumanWalkControllerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk_rough_v1.onnx"
+
+
+register_task("k1_walk_rough_v1", K1WalkRoughV1TaskCfg())
 
 
 @configclass
