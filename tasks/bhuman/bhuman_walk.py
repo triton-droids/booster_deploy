@@ -47,6 +47,7 @@ from booster_deploy.utils.policy_runner import create_policy_runner
 
 _LEG = ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")
 LEG_JOINTS = [f"{side}_{j}_joint" for side in ("left", "right") for j in _LEG]
+ARMS = slice(2, 10)  # the arm joints in the robot's order
 LEG_OFFSET = [-0.2, 0.0, 0.0, 0.4, -0.25, 0.0] * 2
 # The legs' joint ranges (K1_22dof.xml); their measured angles are clipped to them.
 LEG_LIMITS = [
@@ -80,13 +81,19 @@ class BHumanWalkPolicy(Policy):
         self.base_kd = self.robot.joint_damping.clone()
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, request: torch.Tensor | None = None) -> None:
+        """request: the joint targets of the motion before (bhuman_getup.py). The
+        walk then starts from them as theirs does after another motion: it steps
+        for low_speed_stand_s before it may stand, and the arms move to their
+        pose over arm_blend_s. None: from rest."""
+        self.request = None if request is None else request.float().cpu().clone()
         self.history: deque | None = None  # newest first, as their ring buffer
         self.last_target = self.stand_pose.clone()
         self.t_base = 0.0
         self.raw_freq = self.freq = self.cfg.freq_base  # WalkPhase starts both at the base
         self.walking = False
-        self.slow_walk_start = -self.cfg.low_speed_stand_s  # from rest a zero command stands at once
+        # From rest a zero command stands at once.
+        self.slow_walk_start = -self.cfg.low_speed_stand_s if request is None else 0.0
         self.time = 0.0
         self.kicking = False  # the last call ran the kick network
         self.last_ball_dist = 0.0
@@ -142,7 +149,8 @@ class BHumanWalkPolicy(Policy):
             cmd = list(self._command())
         should_stop = ball is None and not any(cmd)
         if self.history is None:  # their resetHistoryData: last targets = the measured angles
-            self.last_target = self.robot.data.joint_pos.float().cpu().clone()
+            self.last_target = (self.robot.data.joint_pos.float().cpu().clone() if self.request is None
+                                else self.request.clone())
             self.history = deque(maxlen=cfg.history)
             for _ in range(cfg.history):
                 self._push(gravity, init=True)
@@ -195,6 +203,9 @@ class BHumanWalkPolicy(Policy):
 
         target = self.stand_pose.clone()
         target[self.leg] = out[:12].clamp(-cfg.action_clip, cfg.action_clip) + self.offset
+        if self.request is not None:  # their two linear blends in one
+            ratio = min(self.time / cfg.arm_blend_s, 1.0) ** 2
+            target[ARMS] = self.request[ARMS] + ratio * (target[ARMS] - self.request[ARMS])
         self.last_target = target.clone()
 
         kp, kd = self.base_kp.clone(), self.base_kd.clone()
@@ -225,6 +236,7 @@ class BHumanWalkPolicyCfg(PolicyCfg):
     # A command under all three is slow (slowWalkStepSpeed): m/s, m/s, rad/s.
     slow_step: tuple = (0.075, 0.030, math.radians(10.0))
     low_speed_stand_s: float = 1.0
+    arm_blend_s: float = 1.0  # armInterpolationTime
     stand_ankle_stiffness: tuple = (0.6, 0.8)
     # The kick's switch (WalkingEngine.cpp): the kick network runs for a ball
     # within policy_switch +- hysteresis m; balls past ball_clip m are fed at it.
