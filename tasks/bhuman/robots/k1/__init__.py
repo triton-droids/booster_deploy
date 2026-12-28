@@ -13,6 +13,11 @@ profile booster_k1_rl_soccer.
 k1_walk_rough_v1: k1_bhuman_walk's engine, gains and limits with a walk network
 of ours (models/K1_walk_rough_v1.onnx and .txt: trained from theirs in
 triton-droids/robocup-simulations k1_mjlab, with pushes, noise and rough ground).
+k1_soccer_bt_kick_v1: k1_bhuman_soccer_bt with a kick network of ours
+(models/K1_kick_rolling_v1.onnx and .txt: trained from theirs, also on balls
+that roll in) and their walk.
+k1_soccer_bt_ours_v1: the same with our walk too (K1_walk_rough_v1.onnx): both
+networks ours, B-Human's engine around them.
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -174,3 +179,27 @@ class K1BHumanSoccerBTTaskCfg(K1BHumanSoccerTaskCfg):
 
 
 register_task("k1_bhuman_soccer_bt", K1BHumanSoccerBTTaskCfg())
+
+
+@configclass
+class K1SoccerBTKickV1TaskCfg(K1BHumanSoccerBTTaskCfg):
+    """k1_bhuman_soccer_bt with our kick network."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_rolling_v1.onnx"
+
+
+register_task("k1_soccer_bt_kick_v1", K1SoccerBTKickV1TaskCfg())
+
+
+@configclass
+class K1SoccerBTOursV1TaskCfg(K1SoccerBTKickV1TaskCfg):
+    """k1_bhuman_soccer_bt with our kick and our walk networks."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk_rough_v1.onnx"
+
+
+register_task("k1_soccer_bt_ours_v1", K1SoccerBTOursV1TaskCfg())

@@ -1,0 +1,8 @@
+K1_kick_rolling_v1.onnx: a K1 kick trained by Triton Droids in k1_mjlab (bkick), exported by
+triton-droids/robocup-simulations booster/bwalk_export.py.
+Checkpoint: k1_bkick_rolling_v1.pt, sha256 dfbcf6756abf4a629f28c3caf8daf7f1c83a57b40575efa3598c54e7cd5a6bc0.
+Run rolling_v1 (Booster-K1-BKick-Rolling): B-Human's kick -> plus_v1 -> rolling_v1; balls rolling in at 0.8-1.8 m/s, our measured joint friction, ball seen at 20-30 Hz and 0-100 ms late.
+The training started from B-Human's K1 kick (K1_kick_inner.pth) and uses a port of their
+training code (github.com/bhuman/MachineLearning, IsaacGymRL, Apache-2.0): declare it in
+the Team Description Paper if used to play. Inputs and outputs are those of their
+K1_kick_inner.onnx (tasks/bhuman/bhuman_kick.py).
