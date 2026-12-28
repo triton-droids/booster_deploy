@@ -29,6 +29,10 @@ parser.add_argument(
     "--max-yaw", type=float, default=None, metavar="RAD_PER_S",
     help="turn rate at full stick (default 1.0)",
 )
+parser.add_argument(
+    "--note", type=str, default=None,
+    help="a line for the run's log: where and how it ran (\"gantry, new battery\")",
+)
 args = parser.parse_args()
 
 
@@ -80,9 +84,29 @@ def main():
 
         MujocoController(task_cfg).run()
     else:
-        from booster_deploy.controllers.booster_robot_controller import BoosterRobotPortal
-        with BoosterRobotPortal(task_cfg) as portal:
-            portal.run()
+        # Every run on the robot leaves a record (booster_deploy/utils/run_log.py).
+        from booster_deploy.utils import run_log
+
+        log = run_log.start(args.task, sys.argv, args.note)
+        ended = "ok"
+        try:
+            from booster_deploy.controllers.booster_robot_controller import BoosterRobotPortal
+            with BoosterRobotPortal(task_cfg) as portal:
+                portal.run()
+                if portal.safety_abort_event.is_set():  # a fall, lost /low_state, a dead policy process
+                    ended = "safety stop"
+        except KeyboardInterrupt:
+            ended = "keyboard interrupt"
+            raise
+        except SystemExit as e:
+            ended = "ok" if e.code in (0, None) else f"exit {e.code}"
+            raise
+        except BaseException as e:
+            ended = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            if log is not None:
+                log.finish(ended)
 
 
 if __name__ == "__main__":
