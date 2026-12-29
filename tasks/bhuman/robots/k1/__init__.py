@@ -18,6 +18,8 @@ k1_soccer_bt_kick_v1: k1_bhuman_soccer_bt with a kick network of ours
 that roll in) and their walk.
 k1_soccer_bt_ours_v1: the same with our walk too (K1_walk_rough_v1.onnx): both
 networks ours, B-Human's engine around them.
+k1_bhuman_getup: for a robot lying on the floor, B-Human's slow get-up and
+then the same walk (bhuman_getup.py). Prepared differently: see its class.
 
 With prepare_mode "walking" (K1_CFG's), Booster's k1_walk stands the robot
 up first; A (or r) hands over to this policy while standing.
@@ -25,12 +27,13 @@ up first; A (or r) hands over to this policy while standing.
 
 import math
 
-from booster_deploy.controllers.controller_cfg import ControllerCfg, VelocityCommandCfg
+from booster_deploy.controllers.controller_cfg import ControllerCfg, PrepareStateCfg, VelocityCommandCfg
 from booster_deploy.robots.k1 import K1_CFG
 from booster_deploy.utils.isaaclab.configclass import configclass
 from booster_deploy.utils.registry import register_task
 
 from ...bhuman_chase import BHumanChasePolicyCfg
+from ...bhuman_getup import BHumanGetUpPolicyCfg
 from ...bhuman_kick import BHumanKickPolicyCfg
 from ...bhuman_look import BHumanLookPolicyCfg
 from ...bhuman_soccer import BHumanSoccerPolicyCfg
@@ -203,3 +206,30 @@ class K1SoccerBTOursV1TaskCfg(K1SoccerBTKickV1TaskCfg):
 
 
 register_task("k1_soccer_bt_ours_v1", K1SoccerBTOursV1TaskCfg())
+
+
+@configclass
+class K1BHumanGetUpTaskCfg(K1BHumanWalkControllerCfg):
+    """For a robot lying on the floor. X moves it in 1 s to the pose B-Human's
+    get-up starts from (legs straight, arms at the sides, the walk's gains; the "walking"
+    preparation refuses a robot that is not upright). A starts the get-up."""
+
+    policy: BHumanGetUpPolicyCfg = BHumanGetUpPolicyCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.checkpoint_path = "robots/k1/models/K1_walk.onnx"
+        self.policy.getup_checkpoint_path = "robots/k1/models/K1_getup.onnx"
+        self.booster.exit_mode = "damping"
+        roll = math.radians(83.0)
+        self.robot = self.robot.replace(
+            prepare_mode="standing",
+            prepare_state=PrepareStateCfg(
+                stiffness=list(self.robot.joint_stiffness),
+                damping=list(self.robot.joint_damping),
+                joint_pos=[0.0, 0.0, 0.0, -roll, 0.0, 0.0, 0.0, roll, 0.0, 0.0] + [0.0] * 12,
+            ),
+        )
+
+
+register_task("k1_bhuman_getup", K1BHumanGetUpTaskCfg())
