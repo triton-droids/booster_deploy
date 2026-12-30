@@ -30,6 +30,7 @@ class JoystickConfig:
     custom_mode_button: evdev.ecodes = evdev.ecodes.BTN_X
     rl_gait_button: evdev.ecodes = evdev.ecodes.BTN_A
     kick_button: evdev.ecodes = evdev.ecodes.BTN_Y  # tasks with a kick (k1_bhuman_kick)
+    estop_button: evdev.ecodes = evdev.ecodes.BTN_B  # the operator's emergency stop: damping
     x_axis: evdev.ecodes = evdev.ecodes.ABS_Y
     y_axis: evdev.ecodes = evdev.ecodes.ABS_X
     yaw_axis: evdev.ecodes = evdev.ecodes.ABS_Z
@@ -78,6 +79,7 @@ class RemoteControlService:
         self._topic_had_publisher = False
         self._topic_kick = False
         self._joystick_kick_held = False
+        self._topic_estop = False
 
         self._init_keyboard_control()
         self._start_keyboard_thread()
@@ -115,6 +117,7 @@ class RemoteControlService:
         self.keyboard_start_custom_mode = False
         self.keyboard_start_rl_gait = False
         self.keyboard_kick = False
+        self.keyboard_estop = False
 
     def _start_keyboard_thread(self):
         # Start a thread that reads stdin in cbreak mode and dispatches presses.
@@ -183,6 +186,9 @@ class RemoteControlService:
             if key == "k":
                 self.keyboard_kick = True
                 message = "KICK requested"
+            if key == "z":
+                self.keyboard_estop = True
+                message = "EMERGENCY STOP: damping"
             if key == "w":
                 old_x = self.vx
                 self.vx = min(self.vx + 0.1, self.config.max_vx)
@@ -253,6 +259,8 @@ class RemoteControlService:
                     self._topic_rl_gait = True
                 if getattr(msg, "y", False):
                     self._topic_kick = True
+                if getattr(msg, "b", False):
+                    self._topic_estop = True
 
         self.ros_node.create_subscription(
             RemoteControllerState,
@@ -378,6 +386,17 @@ class RemoteControlService:
             triggered = joystick_triggered or self._topic_kick or self.keyboard_kick
             self._topic_kick = False
             self.keyboard_kick = False
+            return triggered
+
+    def estop_requested(self) -> bool:
+        """The operator's emergency stop (keyboard 'z', remote B) since the
+        last call. BoosterRobotPortal ends the run in damping on it, whatever
+        the task."""
+        held = self._joystick_pressed(self.config.estop_button)
+        with self._lock:
+            triggered = held or self._topic_estop or getattr(self, "keyboard_estop", False)
+            self._topic_estop = False
+            self.keyboard_estop = False
             return triggered
 
     def _run_joystick(self):

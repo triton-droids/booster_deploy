@@ -775,6 +775,11 @@ class BoosterRobotPortal:
                 print(f"{self.remoteControlService.get_rl_gait_operation_hint()}")
             # main loop: wait for exit signal
             while self.is_running and not self.exit_event.is_set():
+                # The operator's emergency stop (keyboard 'z', remote B), for
+                # every task: end the run, the robot in damping.
+                if self.remoteControlService.estop_requested():
+                    self.safety_abort("operator emergency stop (keyboard 'z' or remote B)")
+                    break
                 if (
                     prepare_mode == "walking"
                     and not self.task_start_event.is_set()

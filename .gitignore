@@ -72,3 +72,5 @@ htmlcov/
 Thumbs.db
 # B-Human K1 walk (their license, see UPSTREAM.txt there) is versioned.
 !tasks/bhuman/robots/k1/models/*
+# Our K1 kicks (exported actors and their clip) are versioned.
+!tasks/k1_kick/models/*

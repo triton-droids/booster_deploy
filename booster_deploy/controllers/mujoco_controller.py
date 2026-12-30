@@ -15,6 +15,10 @@ class MujocoController(BaseController):
     def __init__(self, cfg: ControllerCfg):
         super().__init__(cfg)
         self._paused = False
+        # The robot's own coordinates: a model may hold more bodies after it
+        # (a ball), whose joints come after the robot's in qpos and qvel.
+        self._nq = 7 + self.robot.num_joints
+        self._nv = 6 + self.robot.num_joints
 
         mjcf_path = self._expand_assets_placeholder(self.robot.cfg.mjcf_path)
         self.mj_model = mujoco.MjModel.from_xml_path(mjcf_path)
@@ -159,9 +163,9 @@ class MujocoController(BaseController):
                 )
 
     def update_state(self) -> None:
-        dof_pos = self.mj_data.qpos.astype(np.float32)[7:]
-        dof_vel = self.mj_data.qvel.astype(np.float32)[6:]
-        dof_torque = self.mj_data.qfrc_actuator[6:].astype(np.float32)
+        dof_pos = self.mj_data.qpos.astype(np.float32)[7:self._nq]
+        dof_vel = self.mj_data.qvel.astype(np.float32)[6:self._nv]
+        dof_torque = self.mj_data.qfrc_actuator[6:self._nv].astype(np.float32)
 
         base_pos_w = self.mj_data.qpos.astype(np.float32)[:3]
         base_quat = self.mj_data.qpos.astype(np.float32)[3:7]
@@ -200,9 +204,9 @@ class MujocoController(BaseController):
             base_quat = self.mj_data.qpos.astype(np.float32)[3:7]
             base_lin_vel_b = self.mj_data.qvel.astype(np.float32)[:3]
             base_ang_vel_b = self.mj_data.qvel.astype(np.float32)[3:6]
-            dof_pos = self.mj_data.qpos.astype(np.float32)[7:]
-            dof_vel = self.mj_data.qvel.astype(np.float32)[6:]
-            dof_torque = self.mj_data.qfrc_actuator[6:].astype(np.float32)
+            dof_pos = self.mj_data.qpos.astype(np.float32)[7:self._nq]
+            dof_vel = self.mj_data.qvel.astype(np.float32)[6:self._nv]
+            dof_torque = self.mj_data.qfrc_actuator[6:self._nv].astype(np.float32)
 
             self._states['root_pos_w'].append(base_pos_w)
             self._states['root_quat_w'].append(base_quat)
@@ -224,8 +228,8 @@ class MujocoController(BaseController):
         if self.vel_command is not None:
             self.update_vel_command()
 
-        dof_pos = self.mj_data.qpos.astype(np.float32)[7:]
-        dof_vel = self.mj_data.qvel.astype(np.float32)[6:]
+        dof_pos = self.mj_data.qpos.astype(np.float32)[7:self._nq]
+        dof_vel = self.mj_data.qvel.astype(np.float32)[6:self._nv]
         kp = self.robot.joint_stiffness.numpy()
         kd = self.robot.joint_damping.numpy()
         # ctrl_limit = [
@@ -242,8 +246,8 @@ class MujocoController(BaseController):
                 ctrl_limit,
             )
             mujoco.mj_step(self.mj_model, self.mj_data)
-            dof_pos = self.mj_data.qpos.astype(np.float32)[7:]
-            dof_vel = self.mj_data.qvel.astype(np.float32)[6:]
+            dof_pos = self.mj_data.qpos.astype(np.float32)[7:self._nq]
+            dof_vel = self.mj_data.qvel.astype(np.float32)[6:self._nv]
 
     def run(self):
         with mujoco.viewer.launch_passive(
