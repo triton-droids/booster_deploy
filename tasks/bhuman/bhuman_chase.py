@@ -54,7 +54,8 @@ class BHumanChasePolicy(BHumanLookPolicy):
             return (0.0, 0.0, 0.0)
         b = self.controller.cfg.booster
         limits = zip(self.cfg.chase_max, (b.remote_max_vx, b.remote_max_vy, b.remote_max_vyaw))
-        return tuple(min(max(v, -min(m)), min(m)) for v, m in zip(action[:3], limits))
+        scale = (self.cfg.chase_scale, self.cfg.chase_scale, 1.0)  # the walk's speed, not the turn's
+        return tuple(min(max(v * s, -min(m)), min(m)) for v, s, m in zip(action[:3], scale, limits))
 
     def _command(self) -> tuple[float, float, float]:
         # Called once per inference(): there is no ball in this policy.
@@ -90,5 +91,6 @@ class BHumanChasePolicy(BHumanLookPolicy):
 class BHumanChasePolicyCfg(BHumanLookPolicyCfg):
     constructor = BHumanChasePolicy
     chase_max: tuple = (0.2, 0.1, 0.4)  # m/s, m/s, rad/s, both signs
+    chase_scale: float = 1.0  # times the stack's forward and sideways speed, before chase_max
     chase_accel: tuple = (0.3, 0.3, 0.8)  # m/s^2, m/s^2, rad/s^2
     action_timeout_s: float = 0.5

@@ -91,6 +91,21 @@ class BHumanKickPolicy(BHumanWalkPolicy):
         """Where the ball goes, relative to the robot's heading (rad)."""
         return self.cfg.kick_direction
 
+    def _ball_velocity(self) -> torch.Tensor:
+        """The ball's velocity in the robot frame (vx, vy in m/s). Zero for a ball at rest."""
+        return torch.zeros(2, dtype=torch.float32)
+
+    def _kick_strong(self) -> bool:
+        return bool(self.cfg.strong)
+
+    def _kick_target_speed(self) -> float:
+        return float(self.cfg.target_speed)
+
+    def _kick_dribble(self) -> bool:
+        """Input 49, which B-Human's kick never sets: 1 asks our dribble networks (k1_mjlab bkick,
+        Dribble) to keep the ball rolling in the kick direction at the target speed."""
+        return bool(self.cfg.dribble)
+
     def _kick_net(self, obs: torch.Tensor) -> torch.Tensor:
         return self._kick_model(obs)
 
@@ -100,16 +115,20 @@ class BHumanKickPolicy(BHumanWalkPolicy):
         gyro = self.robot.data.root_ang_vel_b.float().cpu()
         phase = 2 * math.pi * self.t_base  # the kick only runs while walking
         d = _wrap(self._kick_direction())
+        bv = self._ball_velocity().float().cpu()
+        bv_norm = float(torch.linalg.norm(bv))
+        if bv_norm > cfg.ball_vel_clip:
+            bv = bv * (cfg.ball_vel_clip / bv_norm)
         return torch.cat([
             gravity, gyro,
             ball_pos * cfg.ball_factor, torch.tensor([d / math.pi]),
             torch.tensor([math.cos(phase), math.sin(phase)]),
             q - self.offset, qd * cfg.vel_factor, self.last_target[self.leg] - self.offset,
             torch.tensor([self.raw_freq]),
-            torch.tensor([float(cfg.strong), 0.0, float(cfg.imprecise)]),
-            torch.zeros(3),  # the ball's velocity: it lies still
+            torch.tensor([float(self._kick_strong()), float(self._kick_dribble()), float(cfg.imprecise)]),
+            torch.tensor([float(bv[0]) * cfg.ball_factor, float(bv[1]) * cfg.ball_factor, 0.0]),
             torch.tensor([math.sin(d), math.cos(d)]),
-            torch.tensor([cfg.target_speed * cfg.ball_factor]),
+            torch.tensor([self._kick_target_speed() * cfg.ball_factor]),
             self.old_ball * cfg.ball_factor,
         ]).float()
 
@@ -125,5 +144,7 @@ class BHumanKickPolicyCfg(BHumanWalkPolicyCfg):
     # K1_kick_inner: rlKickStrong, so the target speed is the top of its range (0.5-3.4 m/s).
     strong: bool = True
     imprecise: bool = False
+    dribble: bool = False  # only for a network trained with it (K1_kick_dribble_*)
     target_speed: float = 3.4
     ball_factor: float = 0.1  # ballFactor, ballVelFactor, kickRangeFactor
+    ball_vel_clip: float = 2.0  # m/s: matches bhuman_k1.BALL_VEL_CLIP and bkick.BALL_CLIP

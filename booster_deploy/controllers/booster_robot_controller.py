@@ -23,6 +23,7 @@ class _RobotModeInt:
     """Mode values used by the Booster Loco RPC API."""
 
     kDamping = 0
+    kPrepare = 1
     kWalking = 2
     kCustom = 3
 
@@ -30,6 +31,10 @@ class _RobotModeInt:
 _LOC_API_CHANGE_MODE = 2000
 _LOC_API_GET_STATUS = 2018
 _RPC_TIMEOUT_S = 2.0
+# exit_mode "auto": PREP only up to this trunk tilt and roll/pitch rate, with a /low_state this fresh.
+_UPRIGHT_TILT_RAD = math.radians(30.0)
+_UPRIGHT_RATE_RAD_S = 2.0
+_UPRIGHT_STATE_AGE_S = 0.5
 
 from .controller_cfg import ControllerCfg
 from .base_controller import BaseController, BoosterRobot, VelocityCommand
@@ -172,10 +177,16 @@ class BoosterRobotPortal:
         action_vel_dtype = np.dtype([("vx", float), ("vy", float), ("wz", float), ("time", float)])
         self.synced_action_vel = SyncedArray("action_vel", shape=(1,), dtype=action_vel_dtype)
         self.synced_action_vel.write(np.zeros((1,), dtype=action_vel_dtype))
-        # The tracked ball: x ahead, y left (m), its std (m), s since it was seen; time 0: no ball.
-        ball_dtype = np.dtype([(k, float) for k in ("x", "y", "std", "unseen", "time")])
+        # The tracked ball: x ahead, y left (m), velocity vx/vy (m/s), std (m), s since seen; time 0: no ball.
+        ball_dtype = np.dtype([(k, float) for k in ("x", "y", "vx", "vy", "std", "unseen", "time")])
         self.synced_ball = SyncedArray("ball", shape=(1,), dtype=ball_dtype)
         self.synced_ball.write(np.zeros((1,), dtype=ball_dtype))
+        # The last kick request from /platform/high_level_action: kick_type, direction (rad), speed (m/s), time.
+        stack_kick_dtype = np.dtype([
+            ("kick_type", int), ("direction", float), ("speed", float), ("time", float),
+        ])
+        self.synced_stack_kick = SyncedArray("stack_kick", shape=(1,), dtype=stack_kick_dtype)
+        self.synced_stack_kick.write(np.zeros((1,), dtype=stack_kick_dtype))
 
     def _init_metrics(self):
         # initialize cross-process synced metrics
@@ -351,7 +362,19 @@ class BoosterRobotPortal:
         out[0] = (*vel, time.monotonic())
         self.synced_action_vel.write(out)
         if msg.kick_type != msg.KICK_NONE:
-            self._stack_kick_time.value = time.monotonic()
+            now = time.monotonic()
+            self._stack_kick_time.value = now
+            synced_kick = getattr(self, "synced_stack_kick", None)
+            if synced_kick is not None:
+                direction = float(getattr(msg, "kick_direction_rad", 0.0))
+                speed = float(getattr(msg, "kick_ball_speed_m_s", 0.0))
+                if not math.isfinite(direction):
+                    direction = 0.0
+                if not math.isfinite(speed) or speed < 0.0:
+                    speed = 0.0
+                req = np.zeros((1,), dtype=synced_kick.dtype)
+                req[0] = (int(msg.kick_type), direction, speed, now)
+                synced_kick.write(req)
 
     def _estop_handler(self, msg) -> None:
         self._estop.value = int(bool(msg.data))
@@ -370,10 +393,23 @@ class BoosterRobotPortal:
         try:
             world = json.loads(msg.data)["world_model"]
             if world["status"] in ("tracking", "coasting"):
-                ball = [float(v) for v in (*world["position_robot"], world["position_std_m"],
-                                           world["since_seen_s"])]
+                pos = world["position_robot"]
+                ball = [float(v) for v in (*pos, world["position_std_m"], world["since_seen_s"])]
                 if len(ball) == 4 and all(math.isfinite(v) for v in ball):
-                    out[0] = (*ball, time.monotonic())
+                    vx, vy = 0.0, 0.0
+                    vel = world.get("velocity_robot")
+                    if isinstance(vel, (list, tuple)) and len(vel) == 2:
+                        try:
+                            cand_vx, cand_vy = float(vel[0]), float(vel[1])
+                            if math.isfinite(cand_vx) and math.isfinite(cand_vy):
+                                vx, vy = cand_vx, cand_vy
+                        except (TypeError, ValueError):
+                            pass
+                    out[0]["x"], out[0]["y"] = ball[0], ball[1]
+                    out[0]["std"], out[0]["unseen"], out[0]["time"] = ball[2], ball[3], time.monotonic()
+                    names = out.dtype.names or ()
+                    if "vx" in names and "vy" in names:
+                        out[0]["vx"], out[0]["vy"] = vx, vy
         except (KeyError, TypeError, ValueError):
             pass
         self.synced_ball.write(out)
@@ -467,6 +503,7 @@ class BoosterRobotPortal:
     def _change_robot_mode(self, mode_name: str) -> bool:
         mode_values = {
             "damping": _RobotModeInt.kDamping,
+            "prepare": _RobotModeInt.kPrepare,
             "walking": _RobotModeInt.kWalking,
             "walk": _RobotModeInt.kWalking,
             "custom": _RobotModeInt.kCustom,
@@ -475,7 +512,7 @@ class BoosterRobotPortal:
         if normalized not in mode_values:
             raise ValueError(
                 f"Unsupported robot mode {mode_name!r}; "
-                "expected 'damping', 'walking' (or 'walk'), or 'custom'"
+                "expected 'damping', 'prepare', 'walking' (or 'walk'), or 'custom'"
             )
 
         if not self.rpc_service_client.wait_for_service(timeout_sec=15.0):
@@ -507,6 +544,23 @@ class BoosterRobotPortal:
 
         self.logger.error("Failed to switch robot to %s mode", display_name)
         return False
+
+    def _exit_mode_from_posture(self) -> str:
+        """exit_mode "auto": "prepare" for an upright robot, "damping" if lying, falling or unknown."""
+        age = self.low_state_age()
+        if not age <= _UPRIGHT_STATE_AGE_S:
+            self.logger.warning("Exit: no fresh /low_state, posture unknown -> damping")
+            return "damping"
+        state = self.synced_state.read()[0]
+        roll, pitch = (float(v) for v in state["root_rpy_w"][:2])
+        tilt = math.acos(min(max(math.cos(roll) * math.cos(pitch), -1.0), 1.0))
+        rate = math.hypot(*(float(v) for v in state["root_ang_vel_b"][:2]))
+        # Written so that a NaN fails it.
+        upright = tilt <= _UPRIGHT_TILT_RAD and rate <= _UPRIGHT_RATE_RAD_S
+        mode = "prepare" if upright else "damping"
+        self.logger.info("Exit: trunk tilt %.0f deg, roll/pitch rate %.1f rad/s -> %s",
+                         math.degrees(tilt), rate, mode)
+        return mode
 
     def _prime_custom_command(self) -> None:
         """Preload the PVT-style PD hold command before leaving PVT."""
@@ -802,6 +856,9 @@ class BoosterRobotPortal:
                 time.sleep(0.1)
 
         exit_mode = "damping" if self.safety_abort_event.is_set() else self.cfg.booster.exit_mode.strip().lower()
+        by_posture = exit_mode == "auto"
+        if by_posture:
+            exit_mode = self._exit_mode_from_posture()
         exit_mode_display = "Walking" if exit_mode == "walk" else exit_mode.capitalize()
         self.logger.info(
             "Custom mode ended; explicitly switching to %s mode...",
@@ -813,6 +870,8 @@ class BoosterRobotPortal:
                     "Custom mode ended, but switching to %s mode failed",
                     exit_mode_display,
                 )
+                if by_posture and exit_mode != "damping":  # never leave her in Custom
+                    self._change_robot_mode("damping")
         except ValueError as exc:
             self.logger.error("Custom mode exit configuration is invalid: %s", exc)
 
@@ -893,6 +952,18 @@ class BoosterRobotController(BaseController):
         self.portal._stack_kick_time.value = 0.0
         return asked > 0.0 and time.monotonic() - asked < 0.5
 
+    def stack_kick_request(self) -> tuple[int, float, float] | None:
+        """Consume a fresh stack kick request as (kick_type, direction_rad, target_speed_m_s), or None."""
+        if not self.stack_kick():
+            return None
+        synced_kick = getattr(self.portal, "synced_stack_kick", None)
+        if synced_kick is None:
+            return (1, 0.0, 0.0)
+        req = synced_kick.read()[0]
+        if float(req["time"]) == 0.0:
+            return (1, 0.0, 0.0)
+        return int(req["kick_type"]), float(req["direction"]), float(req["speed"])
+
     def tracked_ball(self) -> tuple[float, float, float, float] | None:
         """The ball as (x ahead, y left, std in m, s since it was last seen), or None."""
         ball = self.portal.synced_ball.read()[0]
@@ -900,6 +971,15 @@ class BoosterRobotController(BaseController):
         if ball["time"] == 0.0 or age > 0.5:
             return None
         return float(ball["x"]), float(ball["y"]), float(ball["std"]), float(ball["unseen"]) + age
+
+    def tracked_ball_velocity(self) -> tuple[float, float]:
+        """The tracked ball's velocity (vx ahead, vy left in m/s) in the robot frame, or (0, 0)."""
+        ball = self.portal.synced_ball.read()[0]
+        age = time.monotonic() - float(ball["time"])
+        names = ball.dtype.names or ()
+        if ball["time"] == 0.0 or age > 0.5 or "vx" not in names or "vy" not in names:
+            return (0.0, 0.0)
+        return float(ball["vx"]), float(ball["vy"])
 
     def update_vel_command(self):
         if not self._velocity_commands_enabled:

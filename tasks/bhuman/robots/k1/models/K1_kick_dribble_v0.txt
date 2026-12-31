@@ -1,0 +1,7 @@
+K1_kick_dribble_v0.onnx: a K1 kick trained by Triton Droids in k1_mjlab (bkick), exported by
+triton-droids/robocup-simulations booster/bwalk_export.py.
+Checkpoint: k1_bkick_dribble_v0.pt, sha256 8e709b65b6f47af613dddf0bb11a81abefbbf0c9f3982f3e5bc1a884e89e48b5.
+The training started from B-Human's K1 kick (K1_kick_inner.pth) and uses a port of their
+training code (github.com/bhuman/MachineLearning, IsaacGymRL, Apache-2.0): declare it in
+the Team Description Paper if used to play. Inputs and outputs are those of their
+K1_kick_inner.onnx (tasks/bhuman/bhuman_kick.py).

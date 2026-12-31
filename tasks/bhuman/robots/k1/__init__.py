@@ -18,6 +18,9 @@ k1_soccer_bt_kick_v1: k1_bhuman_soccer_bt with a kick network of ours
 that roll in) and their walk.
 k1_soccer_bt_ours_v1: the same with our walk too (K1_walk_rough_v1.onnx): both
 networks ours, B-Human's engine around them.
+k1_rolling_kick_v1: one-shot safe pass-receive/kick test (one Y, one kick) with
+B-Human's walk and K1_kick_rolling_v1.onnx, triggering up to 1.2 m on incoming
+passes without requiring the behavior tree to fire kick_type.
 k1_bhuman_getup: for a robot lying on the floor, B-Human's slow get-up and
 then the same walk (bhuman_getup.py). Prepared differently: see its class.
 
@@ -186,26 +189,107 @@ register_task("k1_bhuman_soccer_bt", K1BHumanSoccerBTTaskCfg())
 
 @configclass
 class K1SoccerBTKickV1TaskCfg(K1BHumanSoccerBTTaskCfg):
-    """k1_bhuman_soccer_bt with our kick network."""
+    """k1_bhuman_soccer_bt with our rolling-ball kick network."""
 
     def __post_init__(self):
         super().__post_init__()
         self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_rolling_v1.onnx"
+        self.policy.rolling_trigger_distance = 1.2
 
 
 register_task("k1_soccer_bt_kick_v1", K1SoccerBTKickV1TaskCfg())
 
 
+def _steady(policy) -> None:
+    policy.kick_s_near = 1.2
+    policy.heading_hold_s = 3.0
+    # 12 cm steps instead of 7: the stack's 0.20 m/s becomes 0.35. Run with --max-speed 0.35 or more.
+    policy.chase_max = (0.35, 0.1, 0.4)
+    policy.chase_scale = 1.75
+
+
+@configclass
+class K1BHumanSoccerBTSteadyTaskCfg(K1BHumanSoccerBTTaskCfg):
+    """k1_bhuman_soccer_bt; after a still ball's kick the walk takes over at 1.2 s and holds the heading."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _steady(self.policy)
+
+
+register_task("k1_bhuman_soccer_bt_steady", K1BHumanSoccerBTSteadyTaskCfg())
+
+
+@configclass
+class K1SoccerBTKickV1SteadyTaskCfg(K1SoccerBTKickV1TaskCfg):
+    """k1_soccer_bt_kick_v1; after a still ball's kick the walk takes over at 1.2 s and holds the heading."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _steady(self.policy)
+
+
+register_task("k1_soccer_bt_kick_v1_steady", K1SoccerBTKickV1SteadyTaskCfg())
+
+
 @configclass
 class K1SoccerBTOursV1TaskCfg(K1SoccerBTKickV1TaskCfg):
-    """k1_bhuman_soccer_bt with our kick and our walk networks."""
+    """k1_bhuman_soccer_bt with our rolling-ball kick and rough-ground walk networks."""
 
     def __post_init__(self):
         super().__post_init__()
         self.policy.checkpoint_path = "robots/k1/models/K1_walk_rough_v1.onnx"
+        # The ball leaves 1.0-1.4 s after a kick starts (K1, 3 kicks); the tracker may miss that, and the
+        # kick network then turned her 80 deg looking for it. Hand over to the walk and turn back.
+        self.policy.kick_s_near = 1.6
+        self.policy.kick_s = 2.2  # a ball rolling in: asked for from 1.15 m, touched after 1.0-1.7 s (3 kicks)
+        # K1, 2026-12-31: 4 of 4 kicks at a still ball that started 0.13-0.19 s after the right foot took
+        # the weight swung at the first step, short of the ball; 0.20-0.28 s after it, 5 of 5 hit. MuJoCo
+        # does not show it (20 of 20 hit, 2 of them in this range), so this is a guess to be tried on the robot.
+        self.policy.still_avoid_phase = (0.15, 0.27)
+        self.policy.unseen_s = 1.0  # it turned about 180 deg after a ball it no longer saw
+        self.policy.heading_hold_s = 3.0
 
 
 register_task("k1_soccer_bt_ours_v1", K1SoccerBTOursV1TaskCfg())
+
+
+@configclass
+class K1RollingKickV1TaskCfg(K1BHumanSoccerTaskCfg):
+    """One-shot pass-receive & kick task (one Y, one kick) with K1_kick_rolling_v1.onnx."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_rolling_v1.onnx"
+        self.policy.trigger_distance = 0.8
+        self.policy.trigger_bearing = 0.45
+        self.policy.rolling_trigger_distance = 1.2
+
+
+register_task("k1_rolling_kick_v1", K1RollingKickV1TaskCfg())
+
+
+@configclass
+class K1DribbleV0TaskCfg(K1BHumanSoccerTaskCfg):
+    """One Y, one dribble: walk to the tracked ball, then K1_kick_dribble_v0.onnx (our bkick dribble,
+    B-Human's walk around it) pushes the ball along the line robot-to-ball had at the start and
+    follows it, for kick_s at most. It ends as a kick does: time is up, the ball left (beyond
+    ball_left_distance), the ball is lost, or by hand (Y, a stick, a stop). In MuJoCo the ball
+    moves at 0.4-0.5 m/s whatever speed is asked (0.3-1.0)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.kick_checkpoint_path = "robots/k1/models/K1_kick_dribble_v0.onnx"
+        self.policy.dribble = True
+        self.policy.strong = False
+        self.policy.target_speed = 0.5
+        self.policy.kick_s = 20.0
+        self.policy.lost_s = 3.0  # the ball is under the camera when it is at the feet
+        self.policy.trigger_distance = 0.8
+        self.policy.trigger_bearing = 0.45
+
+
+register_task("k1_dribble_v0", K1DribbleV0TaskCfg())
 
 
 @configclass

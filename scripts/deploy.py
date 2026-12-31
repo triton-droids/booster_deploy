@@ -17,9 +17,10 @@ parser.add_argument(
     help="Device to run the evaluation on (e.g., 'cpu', 'cuda')")
 parser.add_argument(
     "--exit-mode",
-    choices=("walking", "damping"),
+    choices=("walking", "damping", "prepare", "auto"),
     default=None,
-    help="Robot mode to enter after controller exit (default: task config, walking)",
+    help="Robot mode to enter after controller exit (default: task config, walking); "
+         "auto: PREP (stand) if the IMU says upright, damping if lying, falling or unknown",
 )
 parser.add_argument(
     "--max-speed", type=float, default=None, metavar="M_PER_S",
