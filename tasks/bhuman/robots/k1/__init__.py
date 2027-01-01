@@ -248,6 +248,12 @@ class K1SoccerBTOursV1TaskCfg(K1SoccerBTKickV1TaskCfg):
         # does not show it (20 of 20 hit, 2 of them in this range), so this is a guess to be tried on the robot.
         self.policy.still_avoid_phase = (0.15, 0.27)
         self.policy.unseen_s = 1.0  # it turned about 180 deg after a ball it no longer saw
+        # K1, 2026-12-31: kick 8 started 1.2 s after the last detection with the ball 0.06 m ahead, and ended at
+        # once; kick 4 turned 113 deg. Of 31 kicks before, 9 in 10 started within 0.6 s of a detection.
+        self.policy.trigger_unseen_s = 0.85
+        self.policy.trigger_min_distance = 0.15
+        self.policy.max_turn = math.radians(45.0)
+        self.policy.max_turn_unseen = math.radians(25.0)
         self.policy.heading_hold_s = 3.0
 
 

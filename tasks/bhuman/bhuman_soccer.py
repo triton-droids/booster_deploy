@@ -130,7 +130,7 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
                 closing = -(x * vx + y * vy) / dist
                 if closing >= cfg.rolling_approach_speed:
                     max_dist = cfg.rolling_trigger_distance
-            far = dist > max_dist
+            far = dist > max_dist or dist < cfg.trigger_min_distance
             if any(self._stick()) or (far and not cfg.kick_from_stack):
                 return None
             if (far or abs(math.atan2(y, x)) > cfg.trigger_bearing or std > cfg.trigger_std
@@ -152,7 +152,7 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
             self._kick_until = self.time + (cfg.kick_s_near if (cfg.kick_s_near > 0 and still) else cfg.kick_s)
             self._hold_yaw, self._hold_until = self._yaw(), None
             self._kick_t0, self._trace_at, self._after_until = self.time, self.time + cfg.kick_trace_s, None
-            self._seen_at = self.time
+            self._seen_at, self._left_at = self.time, None
             if req is not None and (req[0] == 2 or abs(req[1]) > 1e-6) and math.isfinite(req[1]):
                 rel_dir = float(req[1])
             else:
@@ -177,8 +177,10 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
             self._end_kick("stopped by hand", stop=True)
         elif self.time >= self._kick_until - 1e-9:
             self._end_kick("time is up")
-        elif seen is not None and math.hypot(seen[0], seen[1]) > cfg.ball_left_distance:
+        elif self._ball_left(seen):
             self._end_kick("the ball left")
+        elif self._turned_too_far(seen):
+            self._end_kick("turned too far")
         elif self.time - self._seen_at > cfg.lost_s:
             self._end_kick("the ball is lost")
         elif cfg.unseen_s > 0 and seen is not None and seen[3] > cfg.unseen_s:
@@ -196,6 +198,30 @@ class BHumanSoccerPolicy(BHumanChasePolicy, BHumanKickPolicy):
                       flush=True)
             return self.ball
         return None
+
+    def _ball_left(self, seen: tuple[float, float, float, float] | None) -> bool:
+        """Two detections in a row beyond ball_left_distance. One may be wrong, or the tracker has carried
+        the ball there: it ended a kick after 0.02 s (K1, 2026-12-31, kick 7)."""
+        if seen is None:
+            return False
+        if math.hypot(seen[0], seen[1]) <= self.cfg.ball_left_distance:
+            self._left_at = None
+            return False
+        detected = self.time - seen[3]
+        if self._left_at is None:
+            self._left_at = detected
+        return detected - self._left_at > 0.1  # detections are 0.2 s apart
+
+    def _turned_too_far(self, seen: tuple[float, float, float, float] | None) -> bool:
+        """Turned beyond both the heading at the start and the kick's direction: it hunts the ball."""
+        cfg = self.cfg
+        unseen = math.inf if seen is None else seen[3]
+        limit = cfg.max_turn_unseen if cfg.max_turn_unseen > 0 and unseen > cfg.turn_unseen_s else cfg.max_turn
+        if limit <= 0:
+            return False
+        turned = math.remainder(self._yaw() - self._hold_yaw, math.tau)
+        aim = math.remainder(self.kick_heading - self._hold_yaw, math.tau)
+        return not min(0.0, aim) - limit <= turned <= max(0.0, aim) + limit
 
     def _turned(self) -> float:
         """Degrees turned since the kick started (IMU yaw), left positive."""
@@ -235,7 +261,8 @@ class BHumanSoccerPolicyCfg(BHumanChasePolicyCfg, BHumanKickPolicyCfg):
     # tracker's std grows with that age (0.35-0.75 m for a ball lying still, whose place moves
     # by 1 cm), so these only refuse what the tracker is about to drop.
     trigger_std: float = 0.9  # m
-    trigger_unseen_s: float = 2.0
+    trigger_unseen_s: float = 2.0  # keep it below unseen_s, or a kick may end as it starts
+    trigger_min_distance: float = 0.0  # m; nearer than this the ball would be under the robot. 0: off
     ball_left_distance: float = 1.2  # m
     lost_s: float = 1.5  # without a tracked ball: long enough to finish the kick at its last place
     # A soft kick; k1_bhuman_kick's is strong=True, target_speed=3.4.
@@ -257,6 +284,11 @@ class BHumanSoccerPolicyCfg(BHumanChasePolicyCfg, BHumanKickPolicyCfg):
     # End a kick once the last detection is this old. The tracker itself carries an unseen ball for
     # about 2 s, so lost_s only counts from there. 0: off.
     unseen_s: float = 0.0  # s
+    # End a kick once it has turned this far past its start and its direction (0: off): the network turns
+    # after the place the tracker still reports. The second limit counts once the ball is unseen for turn_unseen_s.
+    max_turn: float = 0.0  # rad
+    max_turn_unseen: float = 0.0  # rad
+    turn_unseen_s: float = 0.6  # s
     kick_trace_s: float = 0.2  # s between the log's lines during a kick; 0: none
     # After a kick that ended by itself: turn back to the heading at its start, then stand or chase on.
     heading_hold_s: float = 0.0  # s at most; 0: off
