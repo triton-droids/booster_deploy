@@ -167,6 +167,8 @@ class K1BHumanSoccerTaskCfg(K1BHumanWalkControllerCfg):
         self.booster.estop_topic = "/safety/estop"
         self.booster.safety_status_topic = "/safety/status"
         self.booster.ball_topic = "/ball_chase/status"
+        # K1, 2026-12-31: fell standing, the left hip roll motor too hot. k1_motor_guard.py warns from 50 C too.
+        self.booster.motor_hot_c = 50.0
 
 
 register_task("k1_bhuman_soccer", K1BHumanSoccerTaskCfg())

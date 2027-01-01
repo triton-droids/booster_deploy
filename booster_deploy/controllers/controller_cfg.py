@@ -43,7 +43,19 @@ class BoosterRobotControllerCfg:
     # Stop into damping when no /low_state arrived for this long (s). A Python subscriber on
     # our K1 saw gaps up to 0.65 s in 71 min of runs (2026-12-22/23): measure before lowering
     # it, a false trip drops a walking robot.
+    # /low_state with a NaN or infinite posture or joint angle counts as not arrived.
     low_state_timeout_s: float = 1.0
+    # Chasing and kicking already end after this long without it (s); she keeps standing or stepping.
+    low_state_pause_s: float = 0.3
+    # Stop into damping when the policy process sent no command for this long (s): it hangs, and the
+    # motors hold its last one. A step took up to 0.46 s in runs on our K1 that went well.
+    step_timeout_s: float = 1.0
+    # Chasing and kicking end, and do not start, from this leg motor temperature (C) until below
+    # motor_cool_c, or while any motor reports an error. She keeps standing: limp, she would fall; someone
+    # has to sit her down. None: off. Joints as in the 22 of LowState.motor_state_parallel.
+    motor_hot_c: Optional[float] = None
+    motor_cool_c: float = 45.0
+    motor_hot_joints: tuple = tuple(range(10, 22))
     # A platform_interfaces/GazeTarget topic with head angles, for task policies that move the
     # head (k1_bhuman_look). None: no subscription, and platform_interfaces is not needed.
     gaze_topic: Optional[str] = None

@@ -35,6 +35,7 @@ _RPC_TIMEOUT_S = 2.0
 _UPRIGHT_TILT_RAD = math.radians(30.0)
 _UPRIGHT_RATE_RAD_S = 2.0
 _UPRIGHT_STATE_AGE_S = 0.5
+_MOTOR_PERIOD_S = 0.5  # the motors' temperatures are looked at this often
 
 from .controller_cfg import ControllerCfg
 from .base_controller import BaseController, BoosterRobot, VelocityCommand
@@ -90,6 +91,7 @@ class BoosterRobotPortal:
         # the safety node's last healthy status and of the last kick request (0: none).
         self._estop = mp.Value("i", -1, lock=False)
         self._safety_time = mp.Value("d", 0.0, lock=False)
+        self._init_watch()
         self._stack_kick_time = mp.Value("d", 0.0, lock=False)
         self.is_running = True
         def signal_handler(sig, frame):
@@ -118,6 +120,47 @@ class BoosterRobotPortal:
         self.logger.error("Safety stop: %s", reason)
         self.safety_abort_event.set()
         self.exit_event.set()
+
+    def _init_watch(self) -> None:
+        # time.monotonic() of the policy process's last command; 0: no policy runs (starting, changing).
+        self._step_time = mp.Value("d", 0.0, lock=False)
+        # The joint whose motor is too hot or in error (-1: none), and its temperature.
+        self._hot_joint = mp.Value("i", -1, lock=False)
+        self._hot_temp = mp.Value("i", 0, lock=False)
+        self._motor_check_at = 0.0
+        self._hot_before = False
+        self._bad_states = 0
+        # The longest waits of the whole run (s), to judge the timeouts by.
+        self._low_state_gap = mp.Value("d", 0.0, lock=False)
+        self._step_gap = mp.Value("d", 0.0, lock=False)
+
+    def step_age(self) -> float:
+        """Seconds since the policy process's last command, 0 while no policy runs."""
+        last = self._step_time.value
+        return time.monotonic() - last if last > 0.0 else 0.0
+
+    def _check_motors(self, motors) -> None:
+        """Note a leg motor that is too hot, or any that reports an error, twice in a row."""
+        b = self.cfg.booster
+        now = time.monotonic()
+        if b.motor_hot_c is None or now < self._motor_check_at or len(motors) < 22:
+            return
+        self._motor_check_at = now + _MOTOR_PERIOD_S
+        limit = b.motor_hot_c if self._hot_joint.value < 0 else b.motor_cool_c
+        errors = [j for j, m in enumerate(motors[:22]) if m.reserve[0] != 0]
+        hot = [j for j in b.motor_hot_joints if motors[j].temperature >= limit]
+        bad = errors or sorted(hot, key=lambda j: -motors[j].temperature)[:1]
+        if not bad:
+            if self._hot_joint.value >= 0:
+                self.logger.info("Motors are cool again")
+            self._hot_joint.value, self._hot_before = -1, False
+        elif self._hot_before or self._hot_joint.value >= 0:
+            if self._hot_joint.value < 0:
+                self.logger.error("Motor of joint %d: %d C%s. Chasing and kicking stop; sit her down now",
+                                  bad[0], motors[bad[0]].temperature, ", error" if errors else "")
+            self._hot_temp.value, self._hot_joint.value = int(motors[bad[0]].temperature), bad[0]
+        else:
+            self._hot_before = True
 
     def low_state_age(self) -> float:
         """Seconds since the last /low_state message."""
@@ -316,6 +359,15 @@ class BoosterRobotPortal:
                 dof_vel[i] = motor.dq
                 fb_torque[i] = motor.tau_est
 
+            self._check_motors(low_state_msg.motor_state_parallel)
+            if not all(np.isfinite(v).all() for v in (rpy, gyro, dof_pos, dof_vel)):
+                # One is skipped: damping would drop her. If it goes on, low_state_timeout_s ends the run.
+                self._bad_states += 1
+                if self._bad_states == 1:
+                    self.logger.error("/low_state is not finite; not used")
+                return
+            self._bad_states = 0
+
             self._state_buf[0]["root_rpy_w"][:] = rpy
             self._state_buf[0]["root_ang_vel_b"][:] = gyro
             self._state_buf[0]["root_pos_w"][:] = np.zeros(
@@ -328,7 +380,10 @@ class BoosterRobotPortal:
             self._state_buf[0]["joint_vel"][:] = dof_vel
             self._state_buf[0]["feedback_torque"][:] = fb_torque
             self.synced_state.write(self._state_buf)
-            self._low_state_time.value = time.monotonic()
+            now = time.monotonic()
+            if self._low_state_time.value > 0.0:
+                self._low_state_gap.value = max(self._low_state_gap.value, now - self._low_state_time.value)
+            self._low_state_time.value = now
             self.low_state_received_event.set()
 
             # update velocity commands to synced_command
@@ -764,6 +819,8 @@ class BoosterRobotPortal:
                     "Inference process did not stop, terminating...")
                 self.inference_process.terminate()
                 self.inference_process.join(timeout=1.0)
+                if self.inference_process.is_alive():  # it hangs: do not wait for it forever at exit
+                    self.inference_process.kill()
 
         # close communications
         try:
@@ -793,6 +850,8 @@ class BoosterRobotPortal:
 
         self.logger.info("Cleanup complete")
 
+        print(f"Longest wait of the run: /low_state {self._low_state_gap.value:.3f} s, "
+              f"policy step {self._step_gap.value:.3f} s")
         # Print synced metrics summary to stdout
         for name, metric in self.metrics.items():
             stats = metric.compute()
@@ -853,6 +912,11 @@ class BoosterRobotPortal:
                         if not self.exit_event.is_set():  # a normal end sets it first
                             self.safety_abort("inference process died unexpectedly")
                         break
+                age = self.step_age()
+                if age > self.cfg.booster.step_timeout_s and not self.exit_event.is_set():
+                    self.is_running = False
+                    self.safety_abort(f"the policy process sent no command for {age:.2f} s")
+                    break
                 time.sleep(0.1)
 
         exit_mode = "damping" if self.safety_abort_event.is_set() else self.cfg.booster.exit_mode.strip().lower()
@@ -944,6 +1008,10 @@ class BoosterRobotController(BaseController):
         if (cfg.safety_status_topic is not None
                 and time.monotonic() - portal._safety_time.value > cfg.safety_status_timeout_s):
             return "the safety node is silent or unhealthy", False
+        if portal._hot_joint.value >= 0:
+            return f"motor {portal._hot_joint.value} is too hot ({portal._hot_temp.value} C), sit her down", False
+        if portal.low_state_age() > cfg.low_state_pause_s:
+            return f"no /low_state for {portal.low_state_age():.2f} s", False
         return "", False
 
     def stack_kick(self) -> bool:
@@ -1023,6 +1091,11 @@ class BoosterRobotController(BaseController):
                 self.robot.data.device)
 
     def ctrl_step(self, dof_targets: torch.Tensor) -> None:
+        if not all(bool(torch.isfinite(v).all()) for v in (
+                dof_targets, self.robot.joint_stiffness, self.robot.joint_damping)):
+            super().stop()
+            self.portal.safety_abort("the policy's command is not finite; not sent")
+            return
         for i in range(self.robot.num_joints):
             self.portal.motor_cmd[i].q = float(dof_targets[i].item())
             kp_val = float(self.robot.joint_stiffness[i].item())
@@ -1071,6 +1144,11 @@ class BoosterRobotController(BaseController):
             self.portal.metrics["policy_step"].mark()
             dof_targets = self.policy_step()
             self.ctrl_step(dof_targets)
+            now, last = time.monotonic(), self.portal._step_time.value
+            if last > 0.0:
+                self.portal._step_gap.value = max(self.portal._step_gap.value, now - last)
+            self.portal._step_time.value = now
 
+        self.portal._step_time.value = 0.0  # the next policy may take longer to load
         if stop_event is None:
             self.portal.exit_event.set()
